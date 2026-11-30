@@ -696,15 +696,17 @@ class TranscriptionTeeClient:
         if save_file:
             output_container = av.open(save_file, mode="w")
             output_audio_stream = output_container.add_stream(codec_name="pcm_s16le", rate=self.rate)
+            output_audio_stream.layout = "mono"
 
         try:
-            for packet in container.demux(audio_stream):
-                for frame in packet.decode():
-                    audio_data = frame.to_ndarray().tobytes()
-                    self.multicast_packet(audio_data)
+            for frame in self.resample_av_stream(container, audio_stream):
+                audio_array = self.bytes_to_float_array(frame.to_ndarray().tobytes())
+                self.multicast_packet(audio_array.tobytes())
 
-                    if save_file:
-                        output_container.mux(frame)
+                if output_container:
+                    output_container.mux(output_audio_stream.encode(frame))
+            if output_container:
+                output_container.mux(output_audio_stream.encode(None))
         except Exception as e:
             print(f"[ERROR]: Error during {stream_type} stream processing: {e}")
         finally:
@@ -714,6 +716,24 @@ class TranscriptionTeeClient:
             if output_container:
                 output_container.close()
             container.close()
+
+    def resample_av_stream(self, container, audio_stream):
+        """
+        Decode an audio stream into the 16 kHz mono 16-bit frames the server expects.
+
+        Args:
+            container (av.container.InputContainer): The input container to read from.
+            audio_stream (av.audio.stream.AudioStream): The stream of the container to decode.
+
+        Yields:
+            av.AudioFrame: The resampled audio frames.
+        """
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=self.rate)
+        for packet in container.demux(audio_stream):
+            for frame in packet.decode():
+                frame.pts = None
+                yield from resampler.resample(frame)
+        yield from resampler.resample(None)
 
     def save_chunk(self, n_audio_file):
         """

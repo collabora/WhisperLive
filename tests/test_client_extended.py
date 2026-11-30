@@ -1,8 +1,12 @@
 import json
+import os
+import tempfile
 import time
 import unittest
+import wave
 from unittest.mock import patch, MagicMock, PropertyMock
 
+import av
 import numpy as np
 import pyaudio
 
@@ -325,6 +329,70 @@ class TestRecordMicrophoneRate(unittest.TestCase):
         self.audio.open.side_effect = OSError(pyaudio.paDeviceUnavailable, "Device unavailable")
         with self.assertRaises(OSError):
             self.tee.record()
+
+
+class TestNetworkStreamAudio(unittest.TestCase):
+    """RTSP and HLS audio reaches the server as 16 kHz mono float32."""
+
+    DURATION_S = 2
+    TONE_HZ = 440
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = directory.name
+        patch("whisper_live.client.pyaudio.PyAudio").start()
+        patch("whisper_live.client.time.sleep").start()
+        self.addCleanup(patch.stopall)
+        self.packets = []
+        client = MagicMock(recording=True)
+        client.send_packet_to_server.side_effect = self.packets.append
+        self.tee = TranscriptionTeeClient([client])
+
+    def _write_stream(self, codec, rate, layout):
+        path = os.path.join(self.directory, f"{codec}.mkv")
+        samples = np.sin(2 * np.pi * self.TONE_HZ * np.arange(self.DURATION_S * rate) / rate)
+        samples = np.repeat((samples * 12000).astype(np.int16), 2 if layout == "stereo" else 1)
+        frame = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="s16", layout=layout)
+        frame.sample_rate = rate
+        with av.open(path, mode="w") as container:
+            stream = container.add_stream(codec, rate=rate)
+            stream.layout = layout
+            container.mux(stream.encode(frame))
+            container.mux(stream.encode(None))
+        return path
+
+    def _sent_samples(self, path, save_file=None):
+        self.tee.process_av_stream(av.open(path), stream_type="HLS", save_file=save_file)
+        audio = b"".join(p for p in self.packets if p != Client.END_OF_AUDIO.encode("utf-8"))
+        return np.frombuffer(audio, dtype=np.float32)
+
+    def _assert_is_the_tone(self, samples):
+        # AAC pads the stream with up to two 1024 sample frames
+        self.assertAlmostEqual(len(samples), self.DURATION_S * 16000, delta=2048)
+        one_second = samples[8000:24000]
+        self.assertEqual(int(np.abs(np.fft.rfft(one_second)).argmax()), self.TONE_HZ)
+        self.assertAlmostEqual(float(np.abs(one_second).max()), 12000 / 32768, delta=0.02)
+
+    def test_stereo_48khz_aac_is_resampled(self):
+        self._assert_is_the_tone(self._sent_samples(self._write_stream("aac", 48000, "stereo")))
+
+    def test_16_bit_pcm_is_resampled(self):
+        self._assert_is_the_tone(self._sent_samples(self._write_stream("pcm_s16le", 8000, "mono")))
+
+    def test_16khz_mono_pcm_is_sent_whole(self):
+        samples = self._sent_samples(self._write_stream("pcm_s16le", 16000, "mono"))
+        self._assert_is_the_tone(samples)
+        self.assertEqual(len(samples), self.DURATION_S * 16000)
+
+    def test_save_file_holds_the_audio_that_was_sent(self):
+        save_file = os.path.join(self.directory, "saved.wav")
+        samples = self._sent_samples(self._write_stream("aac", 48000, "stereo"), save_file)
+        self._assert_is_the_tone(samples)
+        with wave.open(save_file, "rb") as saved:
+            self.assertEqual((saved.getframerate(), saved.getnchannels()), (16000, 1))
+            saved_samples = TranscriptionTeeClient.bytes_to_float_array(saved.readframes(saved.getnframes()))
+        np.testing.assert_array_equal(saved_samples, samples)
 
 
 class TestClientReconnect(unittest.TestCase):
