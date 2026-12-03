@@ -69,18 +69,19 @@ def is_available():
     return _AVAILABLE
 
 
-def start_metrics_server(port=9091):
-    """Start the Prometheus metrics HTTP server on the given port.
+def start_metrics_server(port, host):
+    """Start the Prometheus metrics HTTP server on the given host and port.
 
     Args:
-        port (int): Port to serve /metrics on. Default 9091.
+        port (int): Port to serve /metrics on.
+        host (str): Address to bind to.
     """
     if not _AVAILABLE:
         logging.warning("prometheus_client not installed; metrics endpoint disabled")
         return
     try:
-        start_http_server(port)
-        logging.info(f"Prometheus metrics available at http://0.0.0.0:{port}/metrics")
+        start_http_server(port, addr=host)
+        logging.info(f"Prometheus metrics available at http://{host}:{port}/metrics")
     except Exception as e:
         logging.error(f"Failed to start metrics server: {e}")
 

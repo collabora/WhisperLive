@@ -253,6 +253,28 @@ class TestTranscriptionServerInit(unittest.TestCase):
             server.run(host="localhost", port=9090, batch_enabled=True, batch_window_ms=-1)
 
 
+class TestTranscriptionServerRunHost(unittest.TestCase):
+    def test_every_listener_binds_to_the_given_host(self):
+        server = TranscriptionServer()
+        rest_started = threading.Event()
+        with patch("whisper_live.server.uvicorn.run", side_effect=lambda *args, **kwargs: rest_started.set()) as rest_run, \
+                patch("whisper_live.server.wl_metrics.start_metrics_server") as start_metrics, \
+                patch("whisper_live.server.serve") as websocket_serve, \
+                patch.object(server, "build_rest_app"):
+            server.run(
+                host="127.0.0.1",
+                port=9090,
+                backend="faster_whisper",
+                enable_rest=True,
+                rest_port=8000,
+                metrics_port=9091,
+            )
+            self.assertTrue(rest_started.wait(5))
+        self.assertEqual(rest_run.call_args.kwargs["host"], "127.0.0.1")
+        start_metrics.assert_called_once_with(9091, "127.0.0.1")
+        self.assertEqual(websocket_serve.call_args.args[1:3], ("127.0.0.1", 9090))
+
+
 class TestTranscriptionServerGetAudio(unittest.TestCase):
     def setUp(self):
         self.server = TranscriptionServer()

@@ -103,14 +103,14 @@ class TestTrackError(unittest.TestCase):
 @_skip_no_prometheus
 class TestStartMetricsServer(unittest.TestCase):
     @patch("whisper_live.metrics.start_http_server")
-    def test_starts_on_given_port(self, mock_start):
-        wl_metrics.start_metrics_server(9999)
-        mock_start.assert_called_once_with(9999)
+    def test_starts_on_given_host_and_port(self, mock_start):
+        wl_metrics.start_metrics_server(9999, "127.0.0.1")
+        mock_start.assert_called_once_with(9999, addr="127.0.0.1")
 
     @patch("whisper_live.metrics.start_http_server", side_effect=OSError("port in use"))
     def test_logs_error_on_failure(self, mock_start):
         with self.assertLogs(level="ERROR") as cm:
-            wl_metrics.start_metrics_server(9999)
+            wl_metrics.start_metrics_server(9999, "127.0.0.1")
         self.assertTrue(any("Failed to start" in msg for msg in cm.output))
 
 

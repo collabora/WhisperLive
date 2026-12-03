@@ -1237,7 +1237,7 @@ class TranscriptionServer:
 
         # Start Prometheus metrics endpoint if port is specified
         if metrics_port > 0:
-            wl_metrics.start_metrics_server(metrics_port)
+            wl_metrics.start_metrics_server(metrics_port, host)
 
         # New OpenAI-compatible REST API (toggleable via enable_rest boolean)
         if enable_rest:
@@ -1253,10 +1253,10 @@ class TranscriptionServer:
             threading.Thread(
                 target=uvicorn.run,
                 args=(app,),
-                kwargs={"host": "0.0.0.0", "port": rest_port, "log_level": "info"},
+                kwargs={"host": host, "port": rest_port, "log_level": "info"},
                 daemon=True
             ).start()
-            logging.info(f"✅ OpenAI-Compatible API started on http://0.0.0.0:{rest_port}")
+            logging.info(f"✅ OpenAI-Compatible API started on http://{host}:{rest_port}")
 
         # Original WebSocket server (always supported)
         extra_ws_kwargs = {"select_subprotocol": _select_bearer_subprotocol}
