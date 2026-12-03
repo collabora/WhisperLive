@@ -12,6 +12,13 @@ RUN pip install --no-cache-dir -U "pip>=24"
 RUN mkdir /app
 WORKDIR /app
 
+# faster-whisper's CTranslate2 wheels are built against CUDA 12 and cuDNN 9, but the
+# default PyPI torch wheels now ship the CUDA 13 libraries (libcublas.so.13), so
+# transcription failed with "libcublas.so.12 is not found". Install torch from the
+# CUDA 12 index first; it brings nvidia-cublas-cu12 and nvidia-cudnn-cu12, which
+# provide the libraries on LD_LIBRARY_PATH below.
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cu126
+
 # install the requirements for running the whisper-live server
 COPY requirements/server.txt /app/
 RUN pip install --no-cache-dir -r server.txt && rm server.txt
