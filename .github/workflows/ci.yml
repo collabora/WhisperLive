@@ -10,6 +10,11 @@ on:
     branches: [ main ]
     types: [opened, synchronize, reopened]
 
+# Every job authenticates with its own secret (GHCR_TOKEN, PYPI_API_TOKEN) or
+# needs no token at all, so the job token only has to read the repository.
+permissions:
+  contents: read
+
 jobs:
   run-tests:
     runs-on: ubuntu-22.04
