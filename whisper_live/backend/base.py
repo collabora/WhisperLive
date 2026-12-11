@@ -14,7 +14,11 @@ from whisper_live import metrics as wl_metrics
 def apply_segment_post_processor(post_processor, segment):
     if post_processor is None:
         return segment
-    result = post_processor(segment)
+    try:
+        result = post_processor(segment)
+    except Exception as error:
+        # rest error responses and logs include the exception message, which can hold the unprocessed text
+        raise RuntimeError(f"segment_post_processor raised {type(error).__name__}") from error
     return result if result is not None else segment
 
 
@@ -678,7 +682,8 @@ class ServeClientBase(object):
                         completed=True,
                         words=last_segment.get("words"),
                     )
-                    self.commit_completed_segment(completed_segment)
+                # post-processors can call methods that take self.lock, which is not reentrant
+                self.commit_completed_segment(completed_segment)
 
             self.current_out = ''
             offset = min(duration, self.end_time_for_same_output)

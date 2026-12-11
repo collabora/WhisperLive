@@ -553,6 +553,24 @@ class TestUpdateSegments(unittest.TestCase):
         # after enough repeats, should be added to transcript
         self.assertTrue(len(self.client.transcript) >= 1)
 
+    def test_repeated_output_commits_with_a_post_processor_that_takes_the_lock(self):
+        def take_lock(segment):
+            with self.client.lock:
+                return segment
+
+        self.client.segment_post_processor = take_lock
+        seg = self._make_segment(0.0, 1.0, " repeated")
+
+        def repeat():
+            for _ in range(self.client.same_output_threshold + 2):
+                self.client.update_segments([seg], duration=2.0)
+
+        worker = threading.Thread(target=repeat, daemon=True)
+        worker.start()
+        worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.client.transcript[0]["text"], " repeated")
+
     def test_translation_queue_receives_completed(self):
         q = queue.Queue()
         self.client.translation_queue = q
