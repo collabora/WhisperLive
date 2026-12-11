@@ -54,16 +54,19 @@ class TestWhisperOpenVINOInitialPromptHotwords(unittest.TestCase):
              patch("os.path.exists", return_value=True):
             return WhisperOpenVINO(**kwargs)
 
-    def test_defaults_pass_none_through_to_generate(self):
+    def test_omit_unset_options_from_generate(self):
         transcriber = self._make_transcriber()
         transcriber.model = MagicMock()
         transcriber.model.generate.return_value.chunks = []
 
-        transcriber.transcribe([0.0, 0.0])
-
-        _, kwargs = transcriber.model.generate.call_args
-        self.assertIsNone(kwargs["initial_prompt"])
-        self.assertIsNone(kwargs["hotwords"])
+        for options in ({}, {"initial_prompt": "context"}, {"hotwords": "acme"}):
+            with self.subTest(options=options):
+                transcriber.transcribe([0.0, 0.0], **options)
+                kwargs = transcriber.model.generate.call_args.kwargs
+                self.assertEqual(
+                    {key: kwargs[key] for key in ("initial_prompt", "hotwords") if key in kwargs},
+                    options,
+                )
 
     def test_initial_prompt_and_hotwords_reach_generate(self):
         transcriber = self._make_transcriber()

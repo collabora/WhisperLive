@@ -225,6 +225,27 @@ class TestClientSrtWriting(unittest.TestCase):
             if os.path.exists(f):
                 os.remove(f)
 
+    def test_openvino_keeps_completed_segments_and_writes_subtitles(self):
+        self.client.enable_translation = True
+        self.client.log_transcription = False
+        uid = self.client.uid
+        self.client.on_message(None, json.dumps({"uid": uid, "message": "SERVER_READY", "backend": "openvino"}))
+        segment = {"start": "0.000", "end": "1.500", "text": "Hello", "completed": True}
+        translation = dict(segment, text="Hola")
+        for _ in range(2):  # The server resends recent segments.
+            self.client.on_message(None, json.dumps({"uid": uid, "segments": [segment]}))
+            self.client.on_message(None, json.dumps({"uid": uid, "translated_segments": [translation]}))
+
+        self.assertEqual(self.client.transcript, [segment])
+        self.assertEqual(self.client.translated_transcript, [translation])
+        with tempfile.TemporaryDirectory() as directory:
+            original = os.path.join(directory, "source.srt")
+            self.client.translation_srt_file_path = os.path.join(directory, "translation.srt")
+            self.client.write_srt_file(original)
+            for path, text in [(original, "Hello"), (self.client.translation_srt_file_path, "Hola")]:
+                with open(path, encoding="utf-8") as subtitles:
+                    self.assertEqual(subtitles.read(), f"1\n00:00:00,000 --> 00:00:01,500\n{text}\n\n")
+
     def test_write_srt_empty_transcript_with_last_segment(self):
         self.client.transcript = []
         self.client.last_segment = {"start": "0.000", "end": "1.000", "text": "final"}
