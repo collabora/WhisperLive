@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import queue
@@ -16,9 +17,9 @@ def apply_segment_post_processor(post_processor, segment):
         return segment
     try:
         result = post_processor(segment)
-    except Exception as e:
-        logging.error(f"[ERROR]: segment_post_processor failed: {e}")
-        return segment
+    except Exception as error:
+        # rest error responses and logs include the exception message, which can hold the unprocessed text
+        raise RuntimeError(f"segment_post_processor raised {type(error).__name__}") from error
     return result if result is not None else segment
 
 
@@ -427,15 +428,23 @@ class ServeClientBase(object):
         This method formats the transcription segments into a JSON object and attempts to send
         this object to the client. If an error occurs during the send operation, it logs the error.
 
-        If a ``segment_post_processor`` callable is set, each segment is passed through it
-        before sending. The callable receives a segment dict and must return a segment dict.
+        If a ``segment_post_processor`` callable is set, partial segments are passed through it
+        before sending. Completed segments already went through it when they were committed.
 
         Returns:
             segments (list): A list of transcription segments to be sent to the client.
         """
-        segments = [
-            apply_segment_post_processor(self.segment_post_processor, seg) for seg in segments
-        ]
+        try:
+            # post-processors can edit in place, and the partial is also pending_segment, which completes later
+            segments = [
+                seg if seg.get("completed")
+                else apply_segment_post_processor(self.segment_post_processor, copy.deepcopy(seg))
+                for seg in segments
+            ]
+        except Exception as e:
+            # post-processors can redact text, so an unprocessed partial is not sent
+            logging.error(f"[ERROR]: segment_post_processor failed, partial segment not sent: {e}")
+            return
 
         try:
             self.websocket.send(
@@ -458,18 +467,26 @@ class ServeClientBase(object):
             self.complete_pending_segment()
         self.timestamp_offset += duration
 
-    def complete_pending_segment(self):
-        completed_segment = {**self.pending_segment, "completed": True}
-        self.pending_segment = None
-        self.text.append(completed_segment["text"])
-        has_audio = float(completed_segment["start"]) < float(completed_segment["end"])
-        if has_audio:
-            self.transcript.append(completed_segment)
-        if has_audio and self.translation_queue:
+    def commit_completed_segment(self, completed_segment):
+        try:
+            completed_segment = apply_segment_post_processor(self.segment_post_processor, completed_segment)
+        except Exception as e:
+            # post-processors can redact text, so an unprocessed segment is not stored, sent or translated
+            logging.error(f"[ERROR]: segment_post_processor failed, completed segment dropped: {e}")
+            return
+        self.transcript.append(completed_segment)
+        if self.translation_queue:
             try:
                 self.translation_queue.put(completed_segment.copy(), timeout=0.1)
             except queue.Full:
                 logging.warning("Translation queue is full, skipping segment")
+
+    def complete_pending_segment(self):
+        completed_segment = {**self.pending_segment, "completed": True}
+        self.pending_segment = None
+        self.text.append(completed_segment["text"])
+        if float(completed_segment["start"]) < float(completed_segment["end"]):
+            self.commit_completed_segment(completed_segment)
         self.current_out = ""
         self.prev_out = ""
         self.same_output_count = 0
@@ -646,13 +663,7 @@ class ServeClientBase(object):
             speaker = self._identify_speaker(s)
             words = self._extract_words(s, self.timestamp_offset)
             completed_segment = self.format_segment(start, end, text_, completed=True, speaker=speaker, words=words)
-            self.transcript.append(completed_segment)
-
-            if self.translation_queue:
-                try:
-                    self.translation_queue.put(completed_segment.copy(), timeout=0.1)
-                except queue.Full:
-                    logging.warning("Translation queue is full, skipping segment")
+            self.commit_completed_segment(completed_segment)
             offset = min(duration, self.get_segment_end(s))
 
         # Process the last segment if it is not discarded.
@@ -694,13 +705,8 @@ class ServeClientBase(object):
                         completed=True,
                         words=last_segment.get("words"),
                     )
-                    self.transcript.append(completed_segment)
-
-                    if self.translation_queue:
-                        try:
-                            self.translation_queue.put(completed_segment.copy(), timeout=0.1)
-                        except queue.Full:
-                            logging.warning("Translation queue is full, skipping segment")
+                # post-processors can call methods that take self.lock, which is not reentrant
+                self.commit_completed_segment(completed_segment)
 
             self.current_out = ''
             offset = min(duration, self.end_time_for_same_output)
