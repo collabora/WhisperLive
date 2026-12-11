@@ -489,6 +489,34 @@ class TestUpdateSegments(unittest.TestCase):
         self.assertIsNotNone(last)
         self.assertIn("second", last["text"])
 
+    def test_completed_segment_is_post_processed_before_it_is_stored_and_translated(self):
+        self.client.translation_queue = queue.Queue()
+        self.client.segment_post_processor = lambda segment: {
+            **segment, "text": segment["text"].replace("123-45-6789", "[SSN]")
+        }
+        segs = [
+            self._make_segment(0.0, 1.0, " my number is 123-45-6789"),
+            self._make_segment(1.0, 2.0, " thanks"),
+        ]
+        self.client.update_segments(segs, duration=3.0)
+        self.assertEqual(self.client.transcript[0]["text"], " my number is [SSN]")
+        self.assertEqual(self.client.translation_queue.get_nowait()["text"], " my number is [SSN]")
+
+    def test_completed_segment_is_dropped_when_post_processor_fails(self):
+        def fail(segment):
+            raise RuntimeError("plugin broke")
+
+        self.client.translation_queue = queue.Queue()
+        self.client.segment_post_processor = fail
+        segs = [
+            self._make_segment(0.0, 1.0, " my number is 123-45-6789"),
+            self._make_segment(1.0, 2.0, " thanks"),
+        ]
+        with self.assertLogs(level="ERROR"):
+            self.client.update_segments(segs, duration=3.0)
+        self.assertEqual(self.client.transcript, [])
+        self.assertTrue(self.client.translation_queue.empty())
+
     def test_high_no_speech_prob_skipped(self):
         segs = [
             self._make_segment(0.0, 1.0, " noise", no_speech_prob=0.9),
@@ -966,6 +994,23 @@ class TestSendTranscriptionToClient(unittest.TestCase):
         sent = json.loads(self.ws.send.call_args[0][0])
         self.assertEqual(sent["uid"], "test")
         self.assertEqual(sent["segments"], self.segments)
+
+    def test_only_partial_segments_are_post_processed_on_send(self):
+        self.client.segment_post_processor = lambda segment: {**segment, "text": segment["text"].upper()}
+        partial = {"start": "1.0", "end": "2.0", "text": "world", "completed": False}
+        self.client.send_transcription_to_client(self.segments + [partial])
+        sent = json.loads(self.ws.send.call_args[0][0])
+        self.assertEqual([segment["text"] for segment in sent["segments"]], ["hello", "WORLD"])
+
+    def test_nothing_is_sent_when_post_processor_fails(self):
+        def fail(segment):
+            raise RuntimeError("plugin broke")
+
+        self.client.segment_post_processor = fail
+        partial = {"start": "1.0", "end": "2.0", "text": "123-45-6789", "completed": False}
+        with self.assertLogs(level="ERROR"):
+            self.client.send_transcription_to_client(self.segments + [partial])
+        self.ws.send.assert_not_called()
 
     def test_a_client_that_hung_up_is_not_logged_as_an_error(self):
         self.ws.send.side_effect = ConnectionClosed(None, None)

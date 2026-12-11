@@ -1574,9 +1574,11 @@ class TestRESTSegmentPostProcessor(unittest.TestCase):
         self.assertIn('"text": "deploy to Kubernetes"', body)
         self.assertNotIn("cube ernestes", body)
 
-    def test_failing_post_processor_returns_raw_segment(self):
+    def test_failing_post_processor_fails_the_request(self):
         def fail(segment):
             raise RuntimeError("plugin broke")
 
         self.server.segment_post_processor = fail
-        self.assertEqual(self._post().json()["text"], "deploy to cube ernestes today")
+        response = self._post()
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("cube ernestes", response.text)
