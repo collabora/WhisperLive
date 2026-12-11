@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import queue
@@ -425,8 +426,10 @@ class ServeClientBase(object):
             segments (list): A list of transcription segments to be sent to the client.
         """
         try:
+            # post-processors can edit in place, and the partial is also pending_segment, which completes later
             segments = [
-                seg if seg.get("completed") else apply_segment_post_processor(self.segment_post_processor, seg)
+                seg if seg.get("completed")
+                else apply_segment_post_processor(self.segment_post_processor, copy.deepcopy(seg))
                 for seg in segments
             ]
         except Exception as e:

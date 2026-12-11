@@ -502,6 +502,17 @@ class TestUpdateSegments(unittest.TestCase):
         self.assertEqual(self.client.transcript[0]["text"], " my number is [SSN]")
         self.assertEqual(self.client.translation_queue.get_nowait()["text"], " my number is [SSN]")
 
+    def test_pending_segment_is_post_processed_once_when_it_completes(self):
+        def add_exclamation(segment):
+            segment["text"] += "!"
+            return segment
+
+        self.client.segment_post_processor = add_exclamation
+        last = self.client.update_segments([self._make_segment(0.0, 1.0, " hello")], duration=2.0)
+        self.client.send_transcription_to_client(self.client.prepare_segments(last))
+        self.client.complete_pending_segment()
+        self.assertEqual(self.client.transcript[0]["text"], " hello!")
+
     def test_completed_segment_is_dropped_when_post_processor_fails(self):
         def fail(segment):
             raise RuntimeError("plugin broke")
