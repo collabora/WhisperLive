@@ -54,6 +54,7 @@ class Client:
         retry_delay=5,
         initial_prompt=None,
         vad_parameters=None,
+        avg_logprob_thresh=None,
     ):
         """
         Initializes a Client instance for audio recording and streaming to a server.
@@ -73,6 +74,9 @@ class Client:
             log_transcription (bool, optional): Whether to log transcription output to the console. Default is True.
             send_last_n_segments (int, optional): Number of most recent segments to send to the client. Defaults to 10.
             no_speech_thresh (float, optional): Segments with no speech probability above this threshold will be discarded. Defaults to 0.45.
+            avg_logprob_thresh (float, optional): Segments with an average log probability below this threshold will be
+                discarded (faster_whisper backend). Useful with large-v3-turbo, whose no speech probability is always
+                about 0. Defaults to None (off).
             clip_audio (bool, optional): Whether to clip audio with no valid segments. Defaults to False.
             same_output_threshold (int, optional): Number of repeated outputs before considering it as a valid segment. Defaults to 10.
             transcription_callback (callable, optional): A callback function to handle transcription results. Default is None.
@@ -108,6 +112,7 @@ class Client:
         self.log_transcription = log_transcription
         self.send_last_n_segments = send_last_n_segments
         self.no_speech_thresh = no_speech_thresh
+        self.avg_logprob_thresh = avg_logprob_thresh
         self.clip_audio = clip_audio
         self.same_output_threshold = same_output_threshold
         self.transcription_callback = transcription_callback
@@ -381,6 +386,7 @@ class Client:
                     "use_vad": self.use_vad,
                     "send_last_n_segments": self.send_last_n_segments,
                     "no_speech_thresh": self.no_speech_thresh,
+                    "avg_logprob_thresh": self.avg_logprob_thresh,
                     "clip_audio": self.clip_audio,
                     "same_output_threshold": self.same_output_threshold,
                     "enable_translation": self.enable_translation,
@@ -930,6 +936,9 @@ class TranscriptionClient(TranscriptionTeeClient):
         mute_audio_playback (bool, optional): If True, mutes audio playback during file playback. Default is False.
         send_last_n_segments (int, optional): Number of most recent segments to send to the client. Defaults to 10.
         no_speech_thresh (float, optional): Segments with no speech probability above this threshold will be discarded. Defaults to 0.45.
+        avg_logprob_thresh (float, optional): Segments with an average log probability below this threshold will be
+            discarded (faster_whisper backend). Useful with large-v3-turbo, whose no speech probability is always
+            about 0. Defaults to None (off).
         clip_audio (bool, optional): Whether to clip audio with no valid segments. Defaults to False.
         same_output_threshold (int, optional): Number of repeated outputs before considering it as a valid segment. Defaults to 10.
         transcription_callback (callable, optional): A callback function to handle transcription results. Default is None.
@@ -980,6 +989,7 @@ class TranscriptionClient(TranscriptionTeeClient):
         word_timestamps=False,
         initial_prompt=None,
         vad_parameters=None,
+        avg_logprob_thresh=None,
     ):
 
         self.client = Client(
@@ -1009,6 +1019,7 @@ class TranscriptionClient(TranscriptionTeeClient):
             word_timestamps=word_timestamps,
             initial_prompt=initial_prompt,
             vad_parameters=vad_parameters,
+            avg_logprob_thresh=avg_logprob_thresh,
         )
 
         if save_output_recording and not output_recording_filename.endswith(".wav"):
@@ -1076,6 +1087,9 @@ class StreamingTranscriptionClient:
         use_wss: Use ``wss://`` instead of ``ws://``.
         send_last_n_segments: How many recent segments the server echoes per update.
         no_speech_thresh: Segments with no-speech probability above this are discarded.
+        avg_logprob_thresh: Segments with average log probability below this are discarded
+            (faster_whisper backend; ``None`` turns it off). Useful with large-v3-turbo, whose
+            no-speech probability is always about 0.
         clip_audio: Drop audio with no valid segments.
         same_output_threshold: Repeated identical outputs before a segment is committed.
         enable_translation: Enable post-transcription translation.
@@ -1112,6 +1126,7 @@ class StreamingTranscriptionClient:
         use_wss: bool = False,
         send_last_n_segments: int = 10,
         no_speech_thresh: float = 0.45,
+        avg_logprob_thresh: Optional[float] = None,
         clip_audio: bool = False,
         same_output_threshold: int = 10,
         enable_translation: bool = False,
@@ -1141,6 +1156,7 @@ class StreamingTranscriptionClient:
             log_transcription=False,
             send_last_n_segments=send_last_n_segments,
             no_speech_thresh=no_speech_thresh,
+            avg_logprob_thresh=avg_logprob_thresh,
             clip_audio=clip_audio,
             same_output_threshold=same_output_threshold,
             enable_translation=enable_translation,

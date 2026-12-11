@@ -55,6 +55,7 @@ class TestClientCallbacks(BaseTestCase):
         self.assertTrue(sent_message["use_vad"])
         self.assertEqual(sent_message["send_last_n_segments"], 10)
         self.assertAlmostEqual(sent_message["no_speech_thresh"], 0.45)
+        self.assertIsNone(sent_message["avg_logprob_thresh"])
         self.assertFalse(sent_message["clip_audio"])
         self.assertEqual(sent_message["same_output_threshold"], 10)
         self.assertFalse(sent_message["enable_translation"])

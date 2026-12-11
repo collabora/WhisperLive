@@ -461,12 +461,13 @@ class TestUpdateSegments(unittest.TestCase):
         )
         self.client.frames_np = np.zeros(16000 * 5, dtype=np.float32)
 
-    def _make_segment(self, start, end, text, no_speech_prob=0.0):
+    def _make_segment(self, start, end, text, no_speech_prob=0.0, avg_logprob=-0.2):
         seg = MagicMock()
         seg.start = start
         seg.end = end
         seg.text = text
         seg.no_speech_prob = no_speech_prob
+        seg.avg_logprob = avg_logprob
         return seg
 
     def test_single_segment_becomes_last(self):
@@ -497,6 +498,44 @@ class TestUpdateSegments(unittest.TestCase):
         last = self.client.update_segments(segs, duration=3.0)
         self.assertEqual(len(self.client.transcript), 0)
         self.assertIsNone(last)
+
+    def test_low_avg_logprob_kept_by_default(self):
+        segs = [
+            self._make_segment(0.0, 1.0, " Thanks for watching!", avg_logprob=-1.2),
+            self._make_segment(1.0, 2.0, " Thank you.", avg_logprob=-1.2),
+        ]
+        last = self.client.update_segments(segs, duration=3.0)
+        self.assertEqual(len(self.client.transcript), 1)
+        self.assertIsNotNone(last)
+
+    def test_low_avg_logprob_skipped_with_threshold(self):
+        # large-v3-turbo gives no_speech_prob ~0 on noise, so only avg_logprob can catch it
+        self.client.avg_logprob_thresh = -0.8
+        segs = [
+            self._make_segment(0.0, 1.0, " Thanks for watching!", avg_logprob=-0.95),
+            self._make_segment(1.0, 2.0, " Thank you.", avg_logprob=-0.85),
+        ]
+        last = self.client.update_segments(segs, duration=3.0)
+        self.assertEqual(len(self.client.transcript), 0)
+        self.assertIsNone(last)
+
+    def test_avg_logprob_threshold_keeps_confident_segments(self):
+        self.client.avg_logprob_thresh = -0.8
+        segs = [
+            self._make_segment(0.0, 1.0, " Thank you.", avg_logprob=-0.95),
+            self._make_segment(1.0, 2.0, " first words", avg_logprob=-0.3),
+            self._make_segment(2.0, 3.0, " still talking", avg_logprob=-0.5),
+        ]
+        last = self.client.update_segments(segs, duration=4.0)
+        self.assertEqual([s["text"] for s in self.client.transcript], [" first words"])
+        self.assertEqual(last["text"], " still talking")
+
+    def test_avg_logprob_threshold_ignores_segments_without_scores(self):
+        # backends whose segments carry no avg_logprob are never filtered by it
+        self.client.avg_logprob_thresh = -0.8
+        seg = type("Segment", (), {"start": 0.0, "end": 1.0, "text": " hello"})()
+        last = self.client.update_segments([seg], duration=2.0)
+        self.assertIsNotNone(last)
 
     def test_segment_with_start_gte_end_skipped(self):
         segs = [

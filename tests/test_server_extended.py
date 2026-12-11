@@ -1355,6 +1355,19 @@ class TestAudioPreprocessor(unittest.TestCase):
         client = server.client_manager.get_client(ws)
         self.assertIs(client.audio_preprocessor, preprocessor)
 
+    def test_initialize_client_passes_avg_logprob_thresh(self):
+        server = TranscriptionServer()
+        server.backend = BackendType.FASTER_WHISPER
+        server.cache_path = "~/.cache/whisper-live/"
+        server.client_manager = ClientManager(max_clients=2, max_connection_time=60)
+        options = {"uid": "abc", "language": "en", "task": "transcribe", "model": "small"}
+        with patch("whisper_live.backend.faster_whisper_backend.ServeClientFasterWhisper") as mock_backend:
+            server.initialize_client(MagicMock(), dict(options), None, None, False)
+            server.initialize_client(MagicMock(), {**options, "uid": "def", "avg_logprob_thresh": -0.8},
+                                     None, None, False)
+        self.assertIsNone(mock_backend.call_args_list[0].kwargs["avg_logprob_thresh"])
+        self.assertEqual(mock_backend.call_args_list[1].kwargs["avg_logprob_thresh"], -0.8)
+
 
 class TestKnownSpeakersOverWebSocket(unittest.TestCase):
     """Tests for known_speakers enrollment sent in the WebSocket handshake."""
