@@ -3,6 +3,7 @@ import logging
 import queue
 import threading
 import time
+from typing import Optional
 
 import numpy as np
 from websockets.exceptions import ConnectionClosed
@@ -49,6 +50,8 @@ class ServeClientBase(object):
     """Number of most recent segments to send to the client."""
     no_speech_thresh: float
     """Segments with no speech probability above this threshold will be discarded."""
+    avg_logprob_thresh: Optional[float]
+    """Segments with an average log probability below this threshold will be discarded. None turns it off."""
     clip_audio: bool
     """Whether to clip audio with no valid segments."""
     same_output_threshold: int
@@ -68,11 +71,13 @@ class ServeClientBase(object):
         translation_queue=None,
         diarization=None,
         word_timestamps=False,
+        avg_logprob_thresh=None,
     ):
         self.client_uid = client_uid
         self.websocket = websocket
         self.send_last_n_segments = send_last_n_segments
         self.no_speech_thresh = no_speech_thresh
+        self.avg_logprob_thresh = avg_logprob_thresh
         self.clip_audio = clip_audio
         self.same_output_threshold = same_output_threshold
         self.diarization = diarization
@@ -542,6 +547,24 @@ class ServeClientBase(object):
     def get_segment_no_speech_prob(self, segment):
         return getattr(segment, "no_speech_prob", 0)
 
+    def get_segment_avg_logprob(self, segment):
+        return getattr(segment, "avg_logprob", 0)
+
+    def should_discard_segment(self, segment):
+        """
+        Whether whisper's own scores say a segment is not speech.
+
+        A high no speech probability is the usual sign. Some models never give one: large-v3-turbo
+        reports about 0 on any audio, so for those the average log probability is the only signal
+        that catches phrases like "Thank you." made up from noise.
+        """
+        if self.get_segment_no_speech_prob(segment) > self.no_speech_thresh:
+            return True
+        return (
+            self.avg_logprob_thresh is not None
+            and self.get_segment_avg_logprob(segment) < self.avg_logprob_thresh
+        )
+
     def get_segment_start(self, segment):
         return getattr(segment, "start", getattr(segment, "start_ts", 0))
 
@@ -606,7 +629,7 @@ class ServeClientBase(object):
         # whisper may still revise the last segment while audio keeps arriving
         if self.stream_ended:
             completed_segments = segments
-        elif len(segments) > 1 and self.get_segment_no_speech_prob(segments[-1]) <= self.no_speech_thresh:
+        elif len(segments) > 1 and not self.should_discard_segment(segments[-1]):
             completed_segments = segments[:-1]
         else:
             completed_segments = []
@@ -618,7 +641,7 @@ class ServeClientBase(object):
                 end = self.timestamp_offset + min(duration, self.get_segment_end(s))
             if start >= end:
                 continue
-            if self.get_segment_no_speech_prob(s) > self.no_speech_thresh:
+            if self.should_discard_segment(s):
                 continue
             speaker = self._identify_speaker(s)
             words = self._extract_words(s, self.timestamp_offset)
@@ -632,8 +655,8 @@ class ServeClientBase(object):
                     logging.warning("Translation queue is full, skipping segment")
             offset = min(duration, self.get_segment_end(s))
 
-        # Process the last segment if its no_speech_prob is acceptable.
-        if not self.stream_ended and self.get_segment_no_speech_prob(segments[-1]) <= self.no_speech_thresh:
+        # Process the last segment if it is not discarded.
+        if not self.stream_ended and not self.should_discard_segment(segments[-1]):
             self.current_out += segments[-1].text
             words = self._extract_words(segments[-1], self.timestamp_offset)
             with self.lock:

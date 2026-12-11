@@ -153,6 +153,7 @@ Here are the details of client instance implemented in `run_client.py` script:
   - `translate`: If set to `True` then translate from any language to `en`.
   - `model`: Whisper model size.
   - `use_vad`: Whether to use `Voice Activity Detection` on the server.
+  - `avg_logprob_thresh`: Discard segments whose average log probability is below this value (faster_whisper backend, off by default). It catches phrases like "Thank you." that whisper makes up from noise, which `no_speech_thresh` misses on models such as `large-v3-turbo`, whose no speech probability is always about 0.
   - `save_output_recording`: Set to True to save the microphone input as a `.wav` file during live transcription. This option is helpful for recording sessions for later playback or analysis. Defaults to `False`. 
   - `output_recording_filename`: Specifies the `.wav` file path where the microphone input will be saved if `save_output_recording` is set to `True`.
   - `mute_audio_playback`: Whether to mute audio playback when transcribing an audio file. Defaults to False.

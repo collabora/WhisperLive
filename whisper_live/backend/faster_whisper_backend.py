@@ -48,6 +48,7 @@ class ServeClientFasterWhisper(ServeClientBase):
         hotwords=None,
         diarization=None,
         word_timestamps=False,
+        avg_logprob_thresh=None,
     ):
         """
         Initialize a ServeClient instance.
@@ -66,6 +67,9 @@ class ServeClientFasterWhisper(ServeClientBase):
             single_model (bool, optional): Whether to instantiate a new model for each client connection. Defaults to False.
             send_last_n_segments (int, optional): Number of most recent segments to send to the client. Defaults to 10.
             no_speech_thresh (float, optional): Segments with no speech probability above this threshold will be discarded. Defaults to 0.45.
+            avg_logprob_thresh (float, optional): Segments with an average log probability below this threshold
+                will be discarded. Useful with large-v3-turbo, whose no speech probability is always about 0.
+                Defaults to None (off).
             clip_audio (bool, optional): Whether to clip audio with no valid segments. Defaults to False.
             same_output_threshold (int, optional): Number of repeated outputs before considering it as a valid segment. Defaults to 10.
 
@@ -80,6 +84,7 @@ class ServeClientFasterWhisper(ServeClientBase):
             translation_queue,
             diarization,
             word_timestamps,
+            avg_logprob_thresh=avg_logprob_thresh,
         )
         self.cache_path = cache_path
         self.model_sizes = [
