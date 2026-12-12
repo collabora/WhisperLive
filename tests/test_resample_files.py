@@ -46,6 +46,13 @@ class TestResampleFiles(unittest.TestCase):
                 if path.resolve() != existing.resolve():
                     path.unlink(missing_ok=True)
 
+    def test_resampling_keeps_the_full_audio_duration(self):
+        converted = Path(utils.resample(str(self.audio)))
+        self.addCleanup(converted.unlink)
+        with wave.open(str(converted), "rb") as output:
+            # 800 samples at 8 kHz are 1600 samples at 16 kHz.
+            self.assertEqual(output.getnframes(), 1600)
+
     def check_failed_conversion(self, error_type):
         before = set(self.directory.iterdir())
 
