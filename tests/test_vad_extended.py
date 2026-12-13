@@ -39,6 +39,27 @@ class TestVoiceActivityDetectionValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.vad._validate_input(x, 16000)
 
+    def test_audio_forward_pads_a_single_short_frame(self):
+        for sr in (8000, 16000, 48000):
+            with self.subTest(sr=sr):
+                frame = np.linspace(0, 1, sr // 100, dtype=np.float32)
+                self.vad.session = MagicMock()
+                self.vad.session.run.return_value = (
+                    np.array([[0.7]], dtype=np.float32),
+                    np.zeros((2, 1, 128), dtype=np.float32),
+                )
+
+                result = self.vad.audio_forward(frame, sr)
+
+                self.assertEqual(result.shape, (1, 1))
+                model_input = self.vad.session.run.call_args[0][1]['input'][0]
+                rate = min(sr, 16000)
+                samples = frame[::sr // rate]
+                window = rate * 32 // 1000
+                np.testing.assert_array_equal(
+                    model_input[-window:], np.pad(samples, (0, window - len(samples)))
+                )
+
     def test_downsample_multiple_of_16k(self):
         x = np.random.randn(1, 512 * 3).astype(np.float32)
         x_out, sr_out = self.vad._validate_input(x, 48000)

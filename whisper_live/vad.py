@@ -28,7 +28,7 @@ class VoiceActivityDetection():
         else:
             self.sample_rates = [8000, 16000]
 
-    def _validate_input(self, x, sr: int):
+    def _validate_input(self, x, sr: int, *, allow_short=False):
         if x.ndim == 1:
             x = x[np.newaxis, :]
         if x.ndim > 2:
@@ -41,7 +41,7 @@ class VoiceActivityDetection():
 
         if sr not in self.sample_rates:
             raise ValueError(f"Supported sampling rates: {self.sample_rates} (or multiply of 16000)")
-        if sr / x.shape[1] > 31.25:
+        if x.shape[1] == 0 or (not allow_short and sr / x.shape[1] > 31.25):
             raise ValueError("Input audio chunk is too short")
 
         return x, sr
@@ -90,7 +90,8 @@ class VoiceActivityDetection():
 
     def audio_forward(self, x, sr: int):
         outs = []
-        x, sr = self._validate_input(x, sr)
+        # Even the first frame may be partial; pad it like any trailing frame.
+        x, sr = self._validate_input(x, sr, allow_short=True)
         self.reset_states()
         num_samples = 512 if sr == 16000 else 256
 
