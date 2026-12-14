@@ -1,0 +1,10 @@
+# Plumber runs its built-in checks and applies only the change below.
+extends: plumber:default
+version: "2.0"
+
+github:
+  controls:
+    # The tags have no ruleset yet, a repository setting this pull request cannot
+    # change. Delete these lines once a tag ruleset exists.
+    tagMustBeProtected:
+      enabled: false
