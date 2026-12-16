@@ -34,11 +34,17 @@ input from microphone and pre-recorded audio files.
 - [Citations](#citations)
 
 ## Installation
+- Get the repository checkout first for `scripts/setup.sh` and the standalone example scripts (skip if you are already at the repo root, or if you only want the pip package):
+```bash
+git clone https://github.com/collabora/WhisperLive.git
+cd WhisperLive
+```
+
 - Install PortAudio (required system dependency for microphone input via PyAudio)
 ```bash
- bash scripts/setup.sh
+bash scripts/setup.sh
 ```
-On Debian/Ubuntu this installs `portaudio19-dev`, on Fedora `portaudio-devel`, on macOS it uses Homebrew (`portaudio`).
+On Debian/Ubuntu this installs `portaudio19-dev`, on Fedora `portaudio-devel`, on macOS it uses Homebrew (`portaudio`). Package-only users can install PortAudio using their OS and skip the checkout and `scripts/setup.sh`.
 
 - Install 3.12 venv (on Fedora `sudo dnf install -y python3.12 python3.12-pip`)
 
@@ -47,10 +53,15 @@ python3.12 -m venv whisper_env
 source whisper_env/bin/activate
 ```
 
-- Install whisper-live from pip
-```bash
- pip install whisper-live
-```
+- Within the activated venv, choose **one** of these mutually exclusive install options:
+  - **From the checkout root (to run standalone examples):** run at the repo root to use `run_server.py`, `run_client.py`, and `client_openai.py` there:
+    ```bash
+    python -m pip install .
+    ```
+  - **From PyPI (package imports only):** standalone example scripts are not included in the wheel:
+    ```bash
+    python -m pip install whisper-live
+    ```
 
 ### OpenAI REST interface
 
