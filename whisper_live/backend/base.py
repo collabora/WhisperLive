@@ -483,6 +483,12 @@ class ServeClientBase(object):
 
     def complete_pending_segment(self):
         completed_segment = {**self.pending_segment, "completed": True}
+        if "speaker" not in completed_segment:
+            speaker = self._identify_speaker_between(
+                float(completed_segment["start"]), float(completed_segment["end"])
+            )
+            if speaker is not None:
+                completed_segment["speaker"] = speaker
         self.pending_segment = None
         self.text.append(completed_segment["text"])
         if float(completed_segment["start"]) < float(completed_segment["end"]):
@@ -594,15 +600,19 @@ class ServeClientBase(object):
         Returns:
             str or None: Speaker label, or None if diarization is disabled or audio unavailable.
         """
+        return self._identify_speaker_between(
+            self.timestamp_offset + self.get_segment_start(segment),
+            self.timestamp_offset + self.get_segment_end(segment),
+        )
+
+    def _identify_speaker_between(self, start, end):
+        """Run diarization on the audio between two stream times, in seconds."""
         if self.diarization is None or self.frames_np is None:
             return None
         try:
-            seg_start = self.get_segment_start(segment)
-            seg_end = self.get_segment_end(segment)
-            start_sample = int(seg_start * self.RATE)
-            end_sample = int(seg_end * self.RATE)
-            samples_offset = max(0, int((self.timestamp_offset - self.frames_offset) * self.RATE))
-            audio_slice = self.frames_np[samples_offset + start_sample:samples_offset + end_sample]
+            start_sample = max(0, int((start - self.frames_offset) * self.RATE))
+            end_sample = max(0, int((end - self.frames_offset) * self.RATE))
+            audio_slice = self.frames_np[start_sample:end_sample]
             if len(audio_slice) < self.RATE * 0.3:
                 return None
             return self.diarization.identify_speaker(audio_slice, self.RATE)
@@ -697,12 +707,14 @@ class ServeClientBase(object):
         if self.same_output_count > self.same_output_threshold:
             if not self.text or self.text[-1].strip().lower() != self.current_out.strip().lower():
                 self.text.append(self.current_out)
+                speaker = self._identify_speaker(segments[-1])
                 with self.lock:
                     completed_segment = self.format_segment(
-                        self.timestamp_offset,
+                        self.timestamp_offset + self.get_segment_start(segments[-1]),
                         self.timestamp_offset + min(duration, self.end_time_for_same_output),
                         self.current_out,
                         completed=True,
+                        speaker=speaker,
                         words=last_segment.get("words"),
                     )
                 # post-processors can call methods that take self.lock, which is not reentrant
