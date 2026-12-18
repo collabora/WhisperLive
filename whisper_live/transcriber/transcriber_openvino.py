@@ -20,6 +20,7 @@ class WhisperOpenVINO(object):
         if not os.path.exists(model_path):
             hf_hub.snapshot_download(model_id, local_dir=model_path)
         self.model = ov_genai.WhisperPipeline(str(model_path), device=device)
+        self.is_multilingual = self.model.get_generation_config().is_multilingual
         self.language = language
         self.task = task
 
@@ -32,11 +33,12 @@ class WhisperOpenVINO(object):
             options["initial_prompt"] = initial_prompt
         if hotwords is not None:
             options["hotwords"] = hotwords
+        if self.is_multilingual:
+            options["language"] = self.language
+            options["task"] = self.task
         outputs = self.model.generate(
             input_audio,
             return_timestamps=True,
-            language=self.language,
-            task=self.task,
             **options,
         )
         outputs = [seg for seg in outputs.chunks]
