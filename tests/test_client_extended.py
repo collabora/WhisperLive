@@ -352,6 +352,66 @@ class TestRecordMicrophoneRate(unittest.TestCase):
             self.tee.record()
 
 
+class TestRecordOutputRecording(unittest.TestCase):
+    """The microphone recording is saved when record() ends on its own, not only on Ctrl+C."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+        self.mock_pyaudio = patch("whisper_live.client.pyaudio.PyAudio").start()
+        self.addCleanup(patch.stopall)
+        self.stream = MagicMock()
+        self.stream.read.side_effect = lambda n_frames, exception_on_overflow: np.full(n_frames, 7, dtype=np.int16).tobytes()
+        self.mock_pyaudio.return_value.open.return_value = self.stream
+        self.client = MagicMock(recording=True)
+        self.tee = TranscriptionTeeClient([self.client], save_output_recording=True)
+
+    def _stop_after(self, n_chunks):
+        def send_packet_to_server(packet):
+            if self.stream.read.call_count == n_chunks:
+                self.client.recording = False
+        self.client.send_packet_to_server.side_effect = send_packet_to_server
+
+    def _recorded_samples(self):
+        with wave.open(self.tee.output_recording_filename, "rb") as wav_in:
+            return np.frombuffer(wav_in.readframes(wav_in.getnframes()), dtype=np.int16)
+
+    def test_recording_saved_when_server_stops(self):
+        self._stop_after(3)
+        self.tee.record()
+        samples = self._recorded_samples()
+        self.assertEqual(len(samples), 3 * self.tee.chunk)
+        self.assertTrue(np.all(samples == 7))
+        self.assertFalse(os.path.exists("chunks"))
+
+    def test_recording_saved_when_record_seconds_elapse(self):
+        self.tee.record_seconds = 5.5 * self.tee.chunk / self.tee.rate
+        self.tee.record()
+        self.assertEqual(len(self._recorded_samples()), 5 * self.tee.chunk)
+        self.assertFalse(os.path.exists("chunks"))
+
+    def test_recording_keeps_saved_chunks(self):
+        # 300 chunks of 4096 samples are about 77 s, so earlier audio is already in chunk files
+        self._stop_after(300)
+        self.tee.record()
+        self.assertEqual(len(self._recorded_samples()), 300 * self.tee.chunk)
+        self.assertFalse(os.path.exists("chunks"))
+
+    def test_recording_saved_on_keyboard_interrupt(self):
+        read = self.stream.read.side_effect
+
+        def read_until_interrupt(n_frames, exception_on_overflow):
+            if self.stream.read.call_count > 3:
+                raise KeyboardInterrupt
+            return read(n_frames, exception_on_overflow)
+        self.stream.read.side_effect = read_until_interrupt
+        self.tee.record()
+        self.assertEqual(len(self._recorded_samples()), 3 * self.tee.chunk)
+        self.assertFalse(os.path.exists("chunks"))
+
+
 class TestNetworkStreamAudio(unittest.TestCase):
     """RTSP and HLS audio reaches the server as 16 kHz mono float32."""
 

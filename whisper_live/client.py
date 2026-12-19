@@ -513,6 +513,7 @@ class TranscriptionTeeClient:
         self.output_recording_filename = output_recording_filename
         self.mute_audio_playback = mute_audio_playback
         self.frames = b""
+        self.chunk_threads = []
         self.p = pyaudio.PyAudio()
         self.stream = None
 
@@ -755,6 +756,26 @@ class TranscriptionTeeClient:
             args=(self.frames[:], f"chunks/{n_audio_file}.wav",),
         )
         t.start()
+        self.chunk_threads.append(t)
+
+    def save_recording(self, n_audio_file):
+        """
+        Saves the audio frames not yet written to a chunk and combines all chunks
+        into the output recording, if `save_output_recording` is set.
+
+        Args:
+        n_audio_file (int): The index of the next chunk file, used for the remaining audio frames.
+        """
+        if not self.save_output_recording:
+            return
+        if len(self.frames):
+            self.write_audio_frames_to_file(
+                self.frames[:], f"chunks/{n_audio_file}.wav"
+            )
+            n_audio_file += 1
+        for t in self.chunk_threads:
+            t.join()
+        self.write_output_recording(n_audio_file)
 
     def finalize_recording(self, n_audio_file):
         """
@@ -763,19 +784,12 @@ class TranscriptionTeeClient:
 
         Args:
         n_audio_file (int): The file index to be used if there are remaining audio frames to be saved.
-                            This index is incremented before use if the last chunk is saved.
         """
-        if self.save_output_recording and len(self.frames):
-            self.write_audio_frames_to_file(
-                self.frames[:], f"chunks/{n_audio_file}.wav"
-            )
-            n_audio_file += 1
         self.stream.stop_stream()
         self.stream.close()
         self.p.terminate()
         self.close_all_clients()
-        if self.save_output_recording:
-            self.write_output_recording(n_audio_file)
+        self.save_recording(n_audio_file)
         self.write_all_clients_srt()
 
     def record(self):
@@ -818,6 +832,7 @@ class TranscriptionTeeClient:
                         n_audio_file += 1
                     self.frames = b""
             self.stream.close()
+            self.save_recording(n_audio_file)
             self.write_all_clients_srt()
 
         except KeyboardInterrupt:
