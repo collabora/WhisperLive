@@ -97,6 +97,18 @@ class TestCreateSrtFile(unittest.TestCase):
 
 
 class TestPrintTranscript(unittest.TestCase):
+    @patch.dict(os.environ, COLUMNS="20")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_wrap_and_center_wide_text(self, mock_stdout):
+        print_transcript(["한글 자막 ABCD"], max_lines=1)
+        self.assertEqual(mock_stdout.getvalue(), "        ABCD        \n")
+
+    @patch.dict(os.environ, COLUMNS="20")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_wrap_unspaced_wide_text(self, mock_stdout):
+        print_transcript(["가나다라마바사아"])
+        self.assertEqual(mock_stdout.getvalue(), "    가나다라마바    \n        사아        \n")
+
     @patch("sys.stdout", new_callable=StringIO)
     def test_clear_screen_uses_ansi(self, mock_stdout):
         clear_screen()

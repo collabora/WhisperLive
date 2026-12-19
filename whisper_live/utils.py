@@ -1,7 +1,9 @@
 import os
+import re
 import shutil
 import tempfile
 import textwrap
+import unicodedata
 import numpy as np
 import av
 from pathlib import Path
@@ -10,6 +12,41 @@ from pathlib import Path
 def clear_screen():
     """Clears the console screen and its scrollback buffer."""
     print("\033[H\033[2J\033[3J", end="", flush=True)
+
+
+def _is_wide(char):
+    return unicodedata.east_asian_width(char) in ("W", "F")
+
+
+def _wrap_transcript(text, width, indent=""):
+    if text.isascii() or not any(map(_is_wide, text)):
+        return textwrap.wrap(text, width=width, subsequent_indent=indent)
+
+    # Leave room for at least one wide character after the timestamp.
+    if len(indent) + 2 > width:
+        indent = ""
+    lines = []
+    line = ""
+    columns = 0
+    for gap, word in re.findall(r"(\s*)(\S+)", text.expandtabs().rstrip()):
+        if line:
+            word_width = len(word) + sum(map(_is_wide, word))
+            if columns + len(gap) + word_width > width:
+                lines.append(line)
+                line, columns = indent, len(indent)
+            else:
+                line += " " * len(gap)
+                columns += len(gap)
+        for char in word:
+            cells = 2 if _is_wide(char) else 1
+            if columns + cells > width:
+                lines.append(line)
+                line, columns = indent, len(indent)
+            line += char
+            columns += cells
+    if line:
+        lines.append(line)
+    return lines
 
 
 def print_transcript(text, translated=False, timestamps=False, max_lines=3):
@@ -21,18 +58,13 @@ def print_transcript(text, translated=False, timestamps=False, max_lines=3):
         lines = []
         for t in text:
             prefix = f'[{t["start"]} -> {t["end"]}] '
-            wrapper = textwrap.TextWrapper(
-                width=wrap_width,
-                subsequent_indent=" " * len(prefix),
-            )
-            lines.extend(wrapper.wrap(f'{prefix}{t["text"]}'))
+            lines.extend(_wrap_transcript(f'{prefix}{t["text"]}', wrap_width, " " * len(prefix)))
     else:
-        wrapper = textwrap.TextWrapper(width=wrap_width)
         transcript = " ".join(text) if translated else "".join(text)
-        lines = wrapper.wrap(text=transcript)
+        lines = _wrap_transcript(transcript, wrap_width)
 
     for line in lines[-max_lines:]:
-        print(line.center(terminal_width))
+        print(line.center(terminal_width - sum(map(_is_wide, line))))
 
 
 def format_time(s):
