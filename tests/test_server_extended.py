@@ -1262,6 +1262,64 @@ class TestStreamLanguageEvent(unittest.TestCase):
         self.assertEqual(transcriber.transcribe.call_args.kwargs["hotwords"], "WhisperLive,Collabora")
 
 
+class TestRestTranscribeOptions(unittest.TestCase):
+    """The REST endpoint passes VAD and decoding fields only when the client sets them."""
+
+    def _transcribe_kwargs(self, mock_model_cls, stream=False, **fields):
+        import io
+        from fastapi.testclient import TestClient
+
+        transcriber = MagicMock()
+        transcriber.transcribe.return_value = (iter([_make_segment()]), _make_transcription_info())
+        mock_model_cls.return_value = transcriber
+
+        server = TranscriptionServer()
+        server.client_manager = ClientManager(max_clients=2, max_connection_time=60)
+        client = TestClient(server.build_rest_app("faster_whisper"))
+        if stream:
+            fields["stream"] = "true"
+        resp = client.post(
+            "/v1/audio/transcriptions",
+            files={"file": ("test.wav", io.BytesIO(b"\x00" * 100), "audio/wav")},
+            data=fields,
+        )
+        self.assertEqual(resp.status_code, 200)
+        return transcriber.transcribe.call_args.kwargs
+
+    @patch("whisper_live.server.WhisperModel")
+    def test_request_without_new_fields_keeps_current_arguments(self, mock_model_cls):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                kwargs = self._transcribe_kwargs(mock_model_cls, stream=stream)
+                self.assertIs(kwargs["vad_filter"], False)
+                for name in ("vad_parameters", "condition_on_previous_text", "no_speech_threshold",
+                             "log_prob_threshold", "repetition_penalty"):
+                    self.assertNotIn(name, kwargs)
+
+    @patch("whisper_live.server.WhisperModel")
+    def test_form_fields_reach_transcribe(self, mock_model_cls):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                kwargs = self._transcribe_kwargs(
+                    mock_model_cls, stream=stream,
+                    vad_filter="true", vad_threshold="0.3", vad_min_silence_duration_ms="500",
+                    condition_on_previous_text="false", no_speech_threshold="0.5",
+                    log_prob_threshold="-0.8", repetition_penalty="1.1",
+                )
+                self.assertIs(kwargs["vad_filter"], True)
+                self.assertEqual(kwargs["vad_parameters"], {"threshold": 0.3, "min_silence_duration_ms": 500})
+                self.assertIs(kwargs["condition_on_previous_text"], False)
+                self.assertEqual(kwargs["no_speech_threshold"], 0.5)
+                self.assertEqual(kwargs["log_prob_threshold"], -0.8)
+                self.assertEqual(kwargs["repetition_penalty"], 1.1)
+
+    @patch("whisper_live.server.WhisperModel")
+    def test_vad_parameters_ignored_without_vad_filter(self, mock_model_cls):
+        kwargs = self._transcribe_kwargs(mock_model_cls, vad_threshold="0.3")
+        self.assertIs(kwargs["vad_filter"], False)
+        self.assertNotIn("vad_parameters", kwargs)
+
+
 class TestAudioPreprocessor(unittest.TestCase):
     """Tests for the optional audio_preprocessor hook."""
 
