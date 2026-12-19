@@ -232,6 +232,8 @@ client = TranscriptionClient(
 ```
 The `hotwords` parameter is a comma-separated string passed directly to faster-whisper's keyword boosting. Also available in the REST API via the `hotwords` form field.
 
+The REST API also accepts `vad_filter` to drop non-speech audio before transcribing (off by default), tuned with `vad_threshold`, `vad_min_speech_duration_ms`, `vad_min_silence_duration_ms` and `vad_speech_pad_ms` when `vad_filter` is `true`, and the decoding options `condition_on_previous_text`, `no_speech_threshold`, `log_prob_threshold` and `repetition_penalty`. Fields that are not sent keep faster-whisper's defaults.
+
 #### Speaker Diarization
 Real-time speaker identification using pyannote.audio embeddings (optional dependency):
 ```bash
