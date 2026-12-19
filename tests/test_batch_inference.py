@@ -184,6 +184,43 @@ class TestBatchInferenceWorker(unittest.TestCase):
         self.mock_transcriber.encode.assert_called()
         self.mock_transcriber.transcribe.assert_not_called()
 
+    @mock.patch('whisper_live.batch_inference.get_suppressed_tokens', return_value=[-1])
+    @mock.patch('whisper_live.batch_inference.Tokenizer')
+    def test_language_detection_keeps_per_row_confidence(self, mock_tokenizer_cls, mock_suppress):
+        self._mock_multi_path(mock_tokenizer_cls, 3)
+        model = self.mock_transcriber.model
+        model.is_multilingual = True
+        model.detect_language.return_value = [
+            [("<|fr|>", 0.42)], [("<|es|>", 0.99)], [("<|zh|>", 0.86)],
+        ]
+        requests = [
+            BatchRequest(audio=self._make_audio(), language=language, use_vad=False)
+            for language in (None, "de", None)
+        ]
+
+        self.worker._process_multi(requests)
+
+        self.assertEqual(
+            [(request.info.language, request.info.language_probability) for request in requests],
+            [("fr", 0.42), ("de", 1.0), ("zh", 0.86)],
+        )
+        model.detect_language.assert_called_once_with(self.mock_transcriber.encode.return_value)
+
+    @mock.patch('whisper_live.batch_inference.get_suppressed_tokens', return_value=[-1])
+    @mock.patch('whisper_live.batch_inference.Tokenizer')
+    def test_detection_failure_does_not_confirm_english(self, mock_tokenizer_cls, mock_suppress):
+        self._mock_multi_path(mock_tokenizer_cls, 2)
+        self.mock_transcriber.model.is_multilingual = True
+        self.mock_transcriber.model.detect_language.side_effect = RuntimeError("detection failed")
+        requests = [BatchRequest(audio=self._make_audio(), use_vad=False) for _ in range(2)]
+
+        self.worker._process_multi(requests)
+
+        for request in requests:
+            self.assertIsNone(request.error)
+            self.assertEqual(request.info.language, "en")
+            self.assertEqual(request.info.language_probability, 0.0)
+
     def test_error_propagation(self):
         """Transcriber errors should propagate to the request without crashing the worker."""
         self.mock_transcriber.transcribe.side_effect = RuntimeError("GPU OOM")
@@ -237,12 +274,13 @@ class TestBatchInferenceWorker(unittest.TestCase):
         self._mock_multi_path(mock_tokenizer_cls, n_items=2)
 
         requests = [
-            BatchRequest(audio=self._make_audio(), language="en", use_vad=True)
-            for _ in range(2)
+            BatchRequest(audio=self._make_audio(), language=language, use_vad=True)
+            for language in ("en", None)
         ]
         self._run_batch(requests)
 
         self.mock_transcriber.encode.assert_not_called()
+        self.assertEqual([req.info.language_probability for req in requests], [1.0, 0.0])
         for req in requests:
             self.assertEqual(req.result, [])
             self.assertEqual(req.info.duration_after_vad, 0.0)
