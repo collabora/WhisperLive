@@ -4,6 +4,7 @@ import tempfile
 import textwrap
 import numpy as np
 import av
+from itertools import chain
 from pathlib import Path
 
 
@@ -79,8 +80,10 @@ def resample(file: str, sr: int = 16000):
             output_stream = output_container.add_stream('pcm_s16le', rate=sr)
             output_stream.layout = 'mono'
 
-            for frame in container.decode(audio=0):
-                frame.pts = None
+            # Drain delayed samples from the resampler before flushing the encoder.
+            for frame in chain(container.decode(audio=0), (None,)):
+                if frame is not None:
+                    frame.pts = None
                 resampled_frames = resampler.resample(frame)
                 if resampled_frames is not None:
                     for resampled_frame in resampled_frames:
