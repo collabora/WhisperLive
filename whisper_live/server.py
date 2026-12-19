@@ -768,15 +768,7 @@ class TranscriptionServer:
         timestamp_granularities,
         requested_model=None,
         hotwords=None,
-        vad_filter=False,
-        vad_threshold=0.6,
-        vad_min_speech_duration_ms=500,
-        vad_min_silence_duration_ms=800,
-        vad_speech_pad_ms=200,
-        condition_on_previous_text=False,
-        no_speech_threshold=0.6,
-        log_prob_threshold=-1.0,
-        repetition_penalty=1.0,
+        transcribe_options=None,
     ):
         """Return a StreamingResponse that yields SSE events per segment.
 
@@ -798,19 +790,9 @@ class TranscriptionServer:
                     language=language,
                     initial_prompt=prompt,
                     temperature=temperature,
-                    vad_filter=vad_filter,
-                    vad_parameters={
-                        "threshold": vad_threshold,
-                        "min_speech_duration_ms": vad_min_speech_duration_ms,
-                        "min_silence_duration_ms": vad_min_silence_duration_ms,
-                        "speech_pad_ms": vad_speech_pad_ms,
-                    } if vad_filter else None,
-                    condition_on_previous_text=condition_on_previous_text,
-                    no_speech_threshold=no_speech_threshold,
-                    log_prob_threshold=log_prob_threshold,
-                    repetition_penalty=repetition_penalty,
                     word_timestamps=(timestamp_granularities and "word" in timestamp_granularities),
                     hotwords=hotwords,
+                    **(transcribe_options or {}),
                 )
 
                 metadata = {
@@ -995,31 +977,47 @@ class TranscriptionServer:
             stream: bool = Form(default=False),
             hotwords: Optional[str] = Form(default=None),
             vad_filter: bool = Form(default=False),
-            vad_threshold: float = Form(default=0.6),
-            vad_min_speech_duration_ms: int = Form(default=500),
-            vad_min_silence_duration_ms: int = Form(default=800),
-            vad_speech_pad_ms: int = Form(default=200),
-            condition_on_previous_text: bool = Form(default=False),
-            no_speech_threshold: float = Form(default=0.6),
-            log_prob_threshold: float = Form(default=-1.0),
-            repetition_penalty: float = Form(default=1.0),
+            vad_threshold: Optional[float] = Form(default=None),
+            vad_min_speech_duration_ms: Optional[int] = Form(default=None),
+            vad_min_silence_duration_ms: Optional[int] = Form(default=None),
+            vad_speech_pad_ms: Optional[int] = Form(default=None),
+            condition_on_previous_text: Optional[bool] = Form(default=None),
+            no_speech_threshold: Optional[float] = Form(default=None),
+            log_prob_threshold: Optional[float] = Form(default=None),
+            repetition_penalty: Optional[float] = Form(default=None),
         ):
             timestamp_granularities = timestamp_granularities or timestamp_granularities_brackets
+
+            transcribe_options = {"vad_filter": vad_filter}
+            if condition_on_previous_text is not None:
+                transcribe_options["condition_on_previous_text"] = condition_on_previous_text
+            if no_speech_threshold is not None:
+                transcribe_options["no_speech_threshold"] = no_speech_threshold
+            if log_prob_threshold is not None:
+                transcribe_options["log_prob_threshold"] = log_prob_threshold
+            if repetition_penalty is not None:
+                transcribe_options["repetition_penalty"] = repetition_penalty
+
+            vad_parameters = {}
+            if vad_threshold is not None:
+                vad_parameters["threshold"] = vad_threshold
+            if vad_min_speech_duration_ms is not None:
+                vad_parameters["min_speech_duration_ms"] = vad_min_speech_duration_ms
+            if vad_min_silence_duration_ms is not None:
+                vad_parameters["min_silence_duration_ms"] = vad_min_silence_duration_ms
+            if vad_speech_pad_ms is not None:
+                vad_parameters["speech_pad_ms"] = vad_speech_pad_ms
+
+            if vad_filter and vad_parameters:
+                transcribe_options["vad_parameters"] = vad_parameters
+
             if stream:
                 return self._stream_transcription(
                     file, language, prompt, temperature,
                     timestamp_granularities,
                     model,
                     hotwords=hotwords,
-                    vad_filter=vad_filter,
-                    vad_threshold=vad_threshold,
-                    vad_min_speech_duration_ms=vad_min_speech_duration_ms,
-                    vad_min_silence_duration_ms=vad_min_silence_duration_ms,
-                    vad_speech_pad_ms=vad_speech_pad_ms,
-                    condition_on_previous_text=condition_on_previous_text,
-                    no_speech_threshold=no_speech_threshold,
-                    repetition_penalty=repetition_penalty,
-                    log_prob_threshold=log_prob_threshold,
+                    transcribe_options=transcribe_options,
                 )
 
             ignored_params = []
@@ -1050,19 +1048,9 @@ class TranscriptionServer:
                     language=language,
                     initial_prompt=prompt,
                     temperature=temperature,
-                    vad_filter=vad_filter,
-                    vad_parameters={
-                        "threshold": vad_threshold,
-                        "min_speech_duration_ms": vad_min_speech_duration_ms,
-                        "min_silence_duration_ms": vad_min_silence_duration_ms,
-                        "speech_pad_ms": vad_speech_pad_ms,
-                    } if vad_filter else None,
-                    condition_on_previous_text=condition_on_previous_text,
-                    no_speech_threshold=no_speech_threshold,
-                    log_prob_threshold=log_prob_threshold,
-                    repetition_penalty=repetition_penalty,
                     word_timestamps=(timestamp_granularities and "word" in timestamp_granularities),
                     hotwords=hotwords,
+                    **transcribe_options,
                 )
                 segments = list(segments)
                 plain_segments = []
