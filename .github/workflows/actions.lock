@@ -11,6 +11,9 @@ workflows:
         - 'docker/login-action@v1.14.1'
         - 'docker/setup-buildx-action@v1.7.0'
         - 'pypa/gh-action-pypi-publish@v1.14.3'
+    '.github/workflows/plumber.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'getplumber/plumber@v0.7.37'
 dependencies:
     'actions/cache@v4.3.0':
         ref: 'v4.3.0'
@@ -20,6 +23,11 @@ dependencies:
     'actions/checkout@v2.8.0':
         ref: 'v2.8.0'
         commit: 'sha1-0717577d45739eb3c851188b29f50ed6c0b2194e'
+        owner_id: 44036562
+        repo_id: 197814629
+    'actions/checkout@v7.0.1':
+        ref: 'v7.0.1'
+        commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
     'actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405':
@@ -32,6 +40,11 @@ dependencies:
         commit: 'sha1-e9aba2c848f5ebd159c070c61ea2c4e2b122355e'
         owner_id: 44036562
         repo_id: 192625525
+    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9':
+        ref: 'v7.0.2'
+        commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        owner_id: 44036562
+        repo_id: 192625955
     'docker/build-push-action@v2.10.0':
         ref: 'v2.10.0'
         commit: 'sha1-ac9327eae2b366085ac7f6a2d02df8aa8ead720a'
@@ -47,6 +60,19 @@ dependencies:
         commit: 'sha1-f211e3e9ded2d9377c8cadc4489a4e38014bc4c9'
         owner_id: 5429470
         repo_id: 288485773
+    'getplumber/plumber@v0.7.37':
+        ref: 'v0.7.37'
+        commit: 'sha1-35d38449efa72a2192dc82fb9ff1fff9b169fd17'
+        owner_id: 255179076
+        repo_id: 1137327132
+        uses:
+            - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+            - 'github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934'
+    'github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934':
+        ref: 'v4.39.5'
+        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
+        owner_id: 9919
+        repo_id: 259445878
     'pypa/gh-action-pypi-publish@v1.14.3':
         ref: 'v1.14.3'
         commit: 'sha1-7245906fb61fa33a13554f9d5fb856fe61758086'
