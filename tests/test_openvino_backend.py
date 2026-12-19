@@ -85,6 +85,41 @@ class TestWhisperOpenVINOInitialPromptHotwords(unittest.TestCase):
         # Existing behavior (return_timestamps/language/task) must be unaffected.
         self.assertTrue(kwargs["return_timestamps"])
 
+    def test_english_only_model_omits_language_and_task(self):
+        transcriber = self._make_transcriber()
+        transcriber.model = MagicMock()
+        transcriber.model.generate.return_value.chunks = []
+        transcriber.is_multilingual = False
+
+        transcriber.transcribe([0.0, 0.0])
+
+        kwargs = transcriber.model.generate.call_args.kwargs
+        self.assertNotIn("language", kwargs)
+        self.assertNotIn("task", kwargs)
+
+    def test_multilingual_model_passes_language_and_task(self):
+        transcriber = self._make_transcriber(language="<|fr|>", task="translate")
+        transcriber.model = MagicMock()
+        transcriber.model.generate.return_value.chunks = []
+        transcriber.is_multilingual = True
+
+        transcriber.transcribe([0.0, 0.0])
+
+        kwargs = transcriber.model.generate.call_args.kwargs
+        self.assertEqual(kwargs["language"], "<|fr|>")
+        self.assertEqual(kwargs["task"], "translate")
+
+    def test_is_multilingual_comes_from_generation_config(self):
+        for multilingual in (True, False):
+            with self.subTest(multilingual=multilingual), \
+                 patch("whisper_live.transcriber.transcriber_openvino.hf_hub"), \
+                 patch("whisper_live.transcriber.transcriber_openvino.ov_genai") as ov_genai, \
+                 patch("os.path.exists", return_value=True):
+                pipeline = ov_genai.WhisperPipeline.return_value
+                pipeline.get_generation_config.return_value.is_multilingual = multilingual
+                transcriber = WhisperOpenVINO()
+                self.assertIs(transcriber.is_multilingual, multilingual)
+
 
 class TestServeClientOpenVINOInitialPromptHotwords(unittest.TestCase):
     """ServeClientOpenVINO must store each client's initial_prompt/hotwords and
