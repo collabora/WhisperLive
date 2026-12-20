@@ -356,7 +356,9 @@ class BatchInferenceWorker:
                 if req.speech_duration == 0:
                     # No speech detected — return empty result immediately
                     req.result = []
-                    req.info = self._make_info(req, 0.0, 0.0)
+                    req.info = self._make_info(
+                        req, 0.0, 0.0, language_probability=1.0 if req.language else 0.0
+                    )
                     req.future.set()
                     continue
 
@@ -380,27 +382,30 @@ class BatchInferenceWorker:
             tokenizers_list = []
             prompts = []
             resolved_languages = []
+            multilingual = self.transcriber.model.is_multilingual
+            lang_results = None
+            if multilingual and any(req.language is None for req, *_ in preprocessed):
+                try:
+                    lang_results = self.transcriber.model.detect_language(encoder_output)
+                except Exception as exc:
+                    logging.warning("[BatchInference] Language detection failed: %s", exc)
 
             for i, (req, *_) in enumerate(preprocessed):
-                lang = req.language
-                # If language unknown, detect from encoder output
-                if lang is None:
-                    try:
-                        lang_results = self.transcriber.model.detect_language(encoder_output)
-                        if lang_results and len(lang_results) > i:
-                            detected = lang_results[i]
-                            if detected:
-                                lang = detected[0][0].strip("<|>")
-                    except Exception:
-                        lang = "en"  # fallback
+                lang = req.language or "en"
+                probability = 1.0
+                if req.language is None and multilingual:
+                    probability = 0.0
+                    if lang_results and i < len(lang_results) and lang_results[i]:
+                        token, probability = lang_results[i][0]
+                        lang = token.strip("<|>")
 
-                resolved_languages.append(lang or "en")
+                resolved_languages.append((lang, probability))
 
                 tokenizer = Tokenizer(
                     self.transcriber.hf_tokenizer,
-                    self.transcriber.model.is_multilingual,
+                    multilingual,
                     task=req.task,
-                    language=lang or "en",
+                    language=lang,
                 )
 
                 previous_tokens = []
@@ -533,10 +538,7 @@ class BatchInferenceWorker:
                         segments = list(restore_speech_timestamps(segments, speech_chunks, sampling_rate))
 
                     req.result = segments
-                    req.info = self._make_info(
-                        req, full_duration, duration,
-                        language=resolved_languages[i],
-                    )
+                    req.info = self._make_info(req, full_duration, duration, *resolved_languages[i])
                 except Exception as e:
                     req.error = e
                 finally:
@@ -549,11 +551,11 @@ class BatchInferenceWorker:
                     req.error = e
                     req.future.set()
 
-    def _make_info(self, req, duration, duration_after_vad, language=None):
+    def _make_info(self, req, duration, duration_after_vad, language=None, language_probability=1.0):
         """Build a ``TranscriptionInfo`` for the given request."""
         return TranscriptionInfo(
             language=language or req.language or "en",
-            language_probability=1.0,
+            language_probability=language_probability,
             duration=duration,
             duration_after_vad=duration_after_vad,
             all_language_probs=None,
