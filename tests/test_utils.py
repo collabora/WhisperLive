@@ -97,6 +97,14 @@ class TestCreateSrtFile(unittest.TestCase):
 
 
 class TestPrintTranscript(unittest.TestCase):
+    @patch.dict(os.environ, COLUMNS="20")
+    def test_keep_quantity_together_after_wide_text(self):
+        for space in ("\u00a0", "\u202f"):
+            with self.subTest(space=space), patch("sys.stdout", new_callable=StringIO) as mock_stdout:
+                quantity = f"10{space}kg"
+                print_transcript([f"猫 weighs {quantity}"], max_lines=1)
+                self.assertEqual(mock_stdout.getvalue(), quantity.center(20) + "\n")
+
     def test_preserve_fullwidth_space_at_exact_fit(self):
         self.assertEqual(_wrap_transcript("가\u3000나", 6), ["가\u3000나"])
 

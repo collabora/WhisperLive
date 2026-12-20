@@ -28,7 +28,9 @@ def _wrap_transcript(text, width, indent=""):
     lines = []
     line = ""
     columns = 0
-    for gap, word in re.findall(r"(\s*)(\S+)", text.expandtabs().rstrip()):
+    # Treat no-break and narrow no-break spaces as part of the word.
+    gap_and_word = r"([^\S\u00a0\u202f]*)([\S\u00a0\u202f]+)"
+    for gap, word in re.findall(gap_and_word, text.expandtabs().rstrip()):
         if line:
             gap_width = len(gap) + sum(map(_is_wide, gap))
             word_width = len(word) + sum(map(_is_wide, word))
