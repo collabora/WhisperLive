@@ -30,13 +30,14 @@ def _wrap_transcript(text, width, indent=""):
     columns = 0
     for gap, word in re.findall(r"(\s*)(\S+)", text.expandtabs().rstrip()):
         if line:
+            gap_width = len(gap) + sum(map(_is_wide, gap))
             word_width = len(word) + sum(map(_is_wide, word))
-            if columns + len(gap) + word_width > width:
+            if columns + gap_width + word_width > width:
                 lines.append(line)
                 line, columns = indent, len(indent)
             else:
-                line += " " * len(gap)
-                columns += len(gap)
+                line += re.sub(r"[\n\r\v\f]", " ", gap)
+                columns += gap_width
         for char in word:
             cells = 2 if _is_wide(char) else 1
             if columns + cells > width:

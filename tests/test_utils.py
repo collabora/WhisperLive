@@ -4,7 +4,7 @@ import unittest
 from io import StringIO
 from unittest.mock import patch
 
-from whisper_live.utils import format_time, create_srt_file, print_transcript, clear_screen
+from whisper_live.utils import format_time, create_srt_file, print_transcript, clear_screen, _wrap_transcript
 
 
 class TestFormatTime(unittest.TestCase):
@@ -97,6 +97,15 @@ class TestCreateSrtFile(unittest.TestCase):
 
 
 class TestPrintTranscript(unittest.TestCase):
+    def test_preserve_fullwidth_space_at_exact_fit(self):
+        self.assertEqual(_wrap_transcript("가\u3000나", 6), ["가\u3000나"])
+
+    def test_wrap_before_word_after_fullwidth_space(self):
+        self.assertEqual(_wrap_transcript("가\u3000나", 5), ["가", "나"])
+
+    def test_count_fullwidth_space_when_wrapping_later_words(self):
+        self.assertEqual(_wrap_transcript("가\u3000나 다", 8), ["가\u3000나", "다"])
+
     @patch.dict(os.environ, COLUMNS="20")
     @patch("sys.stdout", new_callable=StringIO)
     def test_wrap_and_center_wide_text(self, mock_stdout):
