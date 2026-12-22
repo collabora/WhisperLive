@@ -1044,6 +1044,7 @@ class TranscriptionClient(TranscriptionTeeClient):
 
 
 PcmFormat = Literal["float32", "int16"]
+PCM_SAMPLE_BYTES = {"float32": 4, "int16": 2}
 
 
 class _HookedClient(Client):
@@ -1146,6 +1147,7 @@ class StreamingTranscriptionClient:
         self._closed = False
         self._transcript = []
         self._committed_keys = set()
+        self._partial_samples = {}
 
         self._client = _HookedClient(
             host=host,
@@ -1201,6 +1203,8 @@ class StreamingTranscriptionClient:
     def send(self, audio_bytes: bytes, pcm_format: PcmFormat = "int16") -> None:
         """Send one PCM chunk. Any chunk size is fine; must be mono 16 kHz.
 
+        A chunk may end in the middle of a sample; those bytes are kept and sent with the next chunk.
+
         Args:
             audio_bytes: Raw PCM payload.
             pcm_format: ``"int16"`` is normalized to float32; ``"float32"`` passes through.
@@ -1209,13 +1213,17 @@ class StreamingTranscriptionClient:
             raise RuntimeError("Client is already closed.")
         if not audio_bytes:
             return
-        if pcm_format == "float32":
-            payload = audio_bytes
-        elif pcm_format == "int16":
-            samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-            payload = samples.tobytes()
-        else:
+        if pcm_format not in PCM_SAMPLE_BYTES:
             raise ValueError(f"Unsupported pcm_format: {pcm_format!r}")
+        audio_bytes = self._partial_samples.pop(pcm_format, b"") + audio_bytes
+        whole_samples = len(audio_bytes) - len(audio_bytes) % PCM_SAMPLE_BYTES[pcm_format]
+        self._partial_samples[pcm_format] = audio_bytes[whole_samples:]
+        payload = audio_bytes[:whole_samples]
+        if not payload:
+            return
+        if pcm_format == "int16":
+            samples = np.frombuffer(payload, dtype=np.int16).astype(np.float32) / 32768.0
+            payload = samples.tobytes()
         self._client.send_packet_to_server(payload)
 
     def send_array(self, samples: np.ndarray) -> None:
