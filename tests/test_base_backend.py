@@ -640,6 +640,33 @@ class TestUpdateSegments(unittest.TestCase):
         self.assertEqual(self.client.transcript[0]["speaker"], "SPEAKER_00")
         self._assert_diarized_between(13.0, 15.0)
 
+    def test_repeated_output_diarizes_the_completed_bounds(self):
+        self._enable_diarization()
+        # the end is taken from the first repeat, later repeats can reach further
+        for end in [5.0] * 2 + [8.0] * self.client.same_output_threshold:
+            self.client.update_segments([self._make_segment(3.0, end, " repeated")], duration=9.0)
+        self.assertEqual(self.client.transcript[0]["start"], "13.000")
+        self.assertEqual(self.client.transcript[0]["end"], "15.000")
+        self._assert_diarized_between(13.0, 15.0)
+
+    def test_repeats_restart_when_the_segment_moves_past_the_first_end(self):
+        self.client.timestamp_offset = 10.0
+        for _ in range(2):
+            self.client.update_segments([self._make_segment(3.0, 5.0, " repeated")], duration=9.0)
+        for _ in range(self.client.same_output_threshold + 2):
+            self.client.update_segments([self._make_segment(6.0, 8.0, " repeated")], duration=9.0)
+        self.assertEqual(len(self.client.transcript), 1)
+        self.assertEqual(self.client.transcript[0]["start"], "16.000")
+        self.assertEqual(self.client.transcript[0]["end"], "18.000")
+        self.assertEqual(self.client.timestamp_offset, 18.0)
+
+    def test_repeated_output_starting_after_the_audio_is_not_stored(self):
+        self.client.timestamp_offset = 10.0
+        for _ in range(self.client.same_output_threshold + 2):
+            self.client.update_segments([self._make_segment(6.0, 8.0, " repeated")], duration=5.0)
+        self.assertEqual(self.client.transcript, [])
+        self.assertEqual(self.client.timestamp_offset, 15.0)
+
     def test_completed_pending_segment_gets_a_speaker(self):
         self._enable_diarization()
         self.client.update_segments([self._make_segment(3.0, 5.0, " pending")], duration=6.0)

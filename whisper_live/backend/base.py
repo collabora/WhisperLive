@@ -689,6 +689,14 @@ class ServeClientBase(object):
                     words=words
                 )
 
+        # same text, but whisper now places it after the end saved at the first repeat: count again from here
+        if self.end_time_for_same_output is not None and (
+            self.end_time_for_same_output
+            <= self.get_segment_start(segments[-1])
+            < self.get_segment_end(segments[-1])
+        ):
+            self.prev_out = ''
+
         # Handle repeated output logic.
         if self.current_out.strip() == self.prev_out.strip() and self.current_out != '':
             self.same_output_count += 1
@@ -707,18 +715,20 @@ class ServeClientBase(object):
         if self.same_output_count > self.same_output_threshold:
             if not self.text or self.text[-1].strip().lower() != self.current_out.strip().lower():
                 self.text.append(self.current_out)
-                speaker = self._identify_speaker(segments[-1])
                 with self.lock:
+                    start = self.timestamp_offset + self.get_segment_start(segments[-1])
+                    end = self.timestamp_offset + min(duration, self.end_time_for_same_output)
+                if start < end:
                     completed_segment = self.format_segment(
-                        self.timestamp_offset + self.get_segment_start(segments[-1]),
-                        self.timestamp_offset + min(duration, self.end_time_for_same_output),
+                        start,
+                        end,
                         self.current_out,
                         completed=True,
-                        speaker=speaker,
+                        speaker=self._identify_speaker_between(start, end),
                         words=last_segment.get("words"),
                     )
-                # post-processors can call methods that take self.lock, which is not reentrant
-                self.commit_completed_segment(completed_segment)
+                    # post-processors can call methods that take self.lock, which is not reentrant
+                    self.commit_completed_segment(completed_segment)
 
             self.current_out = ''
             offset = min(duration, self.end_time_for_same_output)
