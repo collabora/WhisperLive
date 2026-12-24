@@ -2,6 +2,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import nullcontext
 
 from openvino import Core
 from whisper_live.backend.base import ServeClientBase
@@ -140,11 +141,9 @@ class ServeClientOpenVINO(ServeClientBase):
             # The cached transcriber was initialized for the first client.
             # Keep decode options session-local without changing its defaults.
             options.update(language=self.language, task=self.task)
-        if ServeClientOpenVINO.SINGLE_MODEL:
-            ServeClientOpenVINO.SINGLE_MODEL_LOCK.acquire()
-        result = self.transcriber.transcribe(input_sample, **options)
-        if ServeClientOpenVINO.SINGLE_MODEL:
-            ServeClientOpenVINO.SINGLE_MODEL_LOCK.release()
+        lock = ServeClientOpenVINO.SINGLE_MODEL_LOCK if ServeClientOpenVINO.SINGLE_MODEL else nullcontext()
+        with lock:
+            result = self.transcriber.transcribe(input_sample, **options)
         return result
 
     def handle_transcription_output(self, result, duration):
