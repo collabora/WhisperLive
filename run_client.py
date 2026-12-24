@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 import sys
 from whisper_live.client import TranscriptionClient
@@ -64,7 +65,8 @@ if __name__ == '__main__':
               "while --enable_translation uses M2M100 for any-to-any. "
               "Both will be active.")
 
-    client = TranscriptionClient(
+    create_client = partial(
+        TranscriptionClient,
         args.server,
         args.port,
         lang=args.lang,
@@ -81,6 +83,7 @@ if __name__ == '__main__':
     )
 
     if args.files is None:
+        client = create_client()
         client()
         sys.exit(0)
 
@@ -102,4 +105,5 @@ if __name__ == '__main__':
         print(f"  - {file_path}")
 
     for f in valid_files:
+        client = create_client()
         client(f)
