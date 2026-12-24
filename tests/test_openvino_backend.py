@@ -11,6 +11,7 @@ import importlib
 import json
 import queue
 import sys
+import threading
 import types
 import unittest
 from types import SimpleNamespace
@@ -197,6 +198,59 @@ class TestServeClientOpenVINOInitialPromptHotwords(unittest.TestCase):
         _, kwargs = second.transcriber.transcribe.call_args
         self.assertEqual(kwargs["initial_prompt"], "second prompt")
         self.assertEqual(kwargs["hotwords"], "second")
+
+
+class TestServeClientOpenVINOSingleModelLock(unittest.TestCase):
+    """Clients sharing one model take turns on SINGLE_MODEL_LOCK."""
+
+    def setUp(self):
+        self.transcriber = MagicMock()
+        self.transcriber.transcribe.return_value = ["segment"]
+        self.lock = threading.Lock()
+        # Class-level state; patch restores it after each test.
+        for name, value in (
+            ("SINGLE_MODEL", self.transcriber),
+            ("SINGLE_MODEL_LOCK", self.lock),
+        ):
+            patcher = patch.object(ServeClientOpenVINO, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _make_client(self):
+        client = ServeClientOpenVINO.__new__(ServeClientOpenVINO)
+        client.initial_prompt = None
+        client.hotwords = None
+        client.transcriber = self.transcriber
+        return client
+
+    def _lock_state_during_transcribe(self):
+        states = []
+
+        def transcribe(*args, **kwargs):
+            states.append(self.lock.locked())
+            return ["segment"]
+
+        self.transcriber.transcribe.side_effect = transcribe
+        self._make_client().transcribe_audio([0.0, 0.0])
+        return states
+
+    def test_lock_released_when_transcribe_raises(self):
+        self.transcriber.transcribe.side_effect = RuntimeError("inference failed")
+        with self.assertRaisesRegex(RuntimeError, "inference failed"):
+            self._make_client().transcribe_audio([0.0, 0.0])
+        # Checked before the next call, which would block on a held lock.
+        self.assertFalse(self.lock.locked())
+
+        self.transcriber.transcribe.side_effect = None
+        self.assertEqual(self._make_client().transcribe_audio([0.0, 0.0]), ["segment"])
+
+    def test_lock_held_during_transcribe(self):
+        self.assertEqual(self._lock_state_during_transcribe(), [True])
+        self.assertFalse(self.lock.locked())
+
+    def test_lock_not_used_without_single_model(self):
+        with patch.object(ServeClientOpenVINO, "SINGLE_MODEL", None):
+            self.assertEqual(self._lock_state_during_transcribe(), [False])
 
 
 class TestServerForwardsInitialPromptHotwordsToOpenVINO(unittest.TestCase):

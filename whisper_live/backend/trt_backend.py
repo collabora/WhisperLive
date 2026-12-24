@@ -2,6 +2,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import nullcontext
 
 from whisper_live.backend.base import ServeClientBase
 from whisper_live.transcriber.transcriber_tensorrt import WhisperTRTLLM
@@ -142,16 +143,14 @@ class ServeClientTensorRT(ServeClientBase):
         Args:
             input_bytes (np.array): The audio chunk to transcribe.
         """
-        if ServeClientTensorRT.SINGLE_MODEL:
-            ServeClientTensorRT.SINGLE_MODEL_LOCK.acquire()
-        logging.info(f"[WhisperTensorRT:] Processing audio with duration: {input_bytes.shape[0] / self.RATE}")
-        mel, duration = self.transcriber.log_mel_spectrogram(input_bytes)
-        last_segment = self.transcriber.transcribe(
-            mel,
-            text_prefix=f"<|startoftranscript|><|{self.language}|><|{self.task}|><|notimestamps|>",
-        )
-        if ServeClientTensorRT.SINGLE_MODEL:
-            ServeClientTensorRT.SINGLE_MODEL_LOCK.release()
+        lock = ServeClientTensorRT.SINGLE_MODEL_LOCK if ServeClientTensorRT.SINGLE_MODEL else nullcontext()
+        with lock:
+            logging.info(f"[WhisperTensorRT:] Processing audio with duration: {input_bytes.shape[0] / self.RATE}")
+            mel, duration = self.transcriber.log_mel_spectrogram(input_bytes)
+            last_segment = self.transcriber.transcribe(
+                mel,
+                text_prefix=f"<|startoftranscript|><|{self.language}|><|{self.task}|><|notimestamps|>",
+            )
         if last_segment:
             self.handle_transcription_output(last_segment, duration)
 
@@ -214,3 +213,4 @@ class ServeClientTensorRT(ServeClientBase):
 
             except Exception as e:
                 logging.error(f"[ERROR]: {e}")
+                time.sleep(self.ERROR_BACKOFF_S)

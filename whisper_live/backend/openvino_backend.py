@@ -2,6 +2,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import nullcontext
 
 from openvino import Core
 from whisper_live.backend.base import ServeClientBase
@@ -135,15 +136,13 @@ class ServeClientOpenVINO(ServeClientBase):
             depends on the implementation of the `transcriber.transcribe` method but typically
             includes the transcribed text.
         """
-        if ServeClientOpenVINO.SINGLE_MODEL:
-            ServeClientOpenVINO.SINGLE_MODEL_LOCK.acquire()
-        result = self.transcriber.transcribe(
-            input_sample,
-            initial_prompt=self.initial_prompt,
-            hotwords=self.hotwords,
-        )
-        if ServeClientOpenVINO.SINGLE_MODEL:
-            ServeClientOpenVINO.SINGLE_MODEL_LOCK.release()
+        lock = ServeClientOpenVINO.SINGLE_MODEL_LOCK if ServeClientOpenVINO.SINGLE_MODEL else nullcontext()
+        with lock:
+            result = self.transcriber.transcribe(
+                input_sample,
+                initial_prompt=self.initial_prompt,
+                hotwords=self.hotwords,
+            )
         return result
 
     def handle_transcription_output(self, result, duration):
