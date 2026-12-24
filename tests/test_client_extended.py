@@ -1,6 +1,11 @@
+import contextlib
+import itertools
 import json
 import os
+import shutil
+import signal
 import tempfile
+import threading
 import time
 import unittest
 import wave
@@ -9,6 +14,7 @@ from unittest.mock import patch, MagicMock, PropertyMock
 import av
 import numpy as np
 import pyaudio
+import websocket
 
 from whisper_live.client import Client, TranscriptionClient, TranscriptionTeeClient
 
@@ -350,6 +356,244 @@ class TestRecordMicrophoneRate(unittest.TestCase):
         self.audio.open.side_effect = OSError(pyaudio.paDeviceUnavailable, "Device unavailable")
         with self.assertRaises(OSError):
             self.tee.record()
+
+
+class TestRecordOutputRecording(unittest.TestCase):
+    """The microphone recording is saved when record() ends on its own, not only on Ctrl+C."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+        self.mock_pyaudio = patch("whisper_live.client.pyaudio.PyAudio").start()
+        self.addCleanup(patch.stopall)
+        self.stream = MagicMock()
+        self.stream.read.side_effect = self._read
+        self.mock_pyaudio.return_value.open.return_value = self.stream
+        self.client = MagicMock(recording=True)
+        self.tee = TranscriptionTeeClient([self.client], save_output_recording=True)
+
+    def _read(self, n_frames, exception_on_overflow):
+        # the samples of each read are its number, so that lost, repeated or misplaced audio shows
+        return np.full(n_frames, self.stream.read.call_count, dtype=np.int16).tobytes()
+
+    def _stop_after(self, n_chunks):
+        def send_packet_to_server(packet):
+            if self.stream.read.call_count == n_chunks:
+                self.client.recording = False
+        self.client.send_packet_to_server.side_effect = send_packet_to_server
+
+    def _assert_samples(self, file_names, n_reads):
+        data = b""
+        for file_name in file_names:
+            with wave.open(file_name, "rb") as wav_in:
+                data += wav_in.readframes(wav_in.getnframes())
+        np.testing.assert_array_equal(
+            np.frombuffer(data, dtype=np.int16), np.repeat(np.arange(1, n_reads + 1), self.tee.chunk))
+
+    def _assert_recorded(self, n_reads):
+        self._assert_samples([self.tee.output_recording_filename], n_reads)
+        self.assertFalse(os.path.exists("chunks"))
+
+    def test_recording_saved_when_server_stops(self):
+        self._stop_after(3)
+        self.tee.record()
+        self._assert_recorded(3)
+
+    def test_recording_saved_when_record_seconds_elapse(self):
+        self.tee.record_seconds = 5.5 * self.tee.chunk / self.tee.rate
+        self.tee.record()
+        self._assert_recorded(5)
+
+    def test_recording_keeps_saved_chunks(self):
+        # 300 chunks of 4096 samples are about 77 s, so earlier audio is already in chunk files
+        self._stop_after(300)
+        self.tee.record()
+        self._assert_recorded(300)
+
+    def test_recording_saved_on_keyboard_interrupt(self):
+        def read_until_interrupt(n_frames, exception_on_overflow):
+            if self.stream.read.call_count > 3:
+                raise KeyboardInterrupt
+            return self._read(n_frames, exception_on_overflow)
+        self.stream.read.side_effect = read_until_interrupt
+        self.tee.record()
+        self._assert_recorded(3)
+        self.client.close_websocket.assert_called_once_with()
+        self.client.write_srt_file.assert_called_once()
+
+    def test_recording_saved_when_the_microphone_fails(self):
+        def read_until_unplugged(n_frames, exception_on_overflow):
+            if self.stream.read.call_count > 3:
+                raise OSError(pyaudio.paUnanticipatedHostError, "Unanticipated host error")
+            return self._read(n_frames, exception_on_overflow)
+        self.stream.read.side_effect = read_until_unplugged
+        with self.assertRaises(OSError):
+            self.tee.record()
+        self._assert_recorded(3)
+
+    def test_chunks_keep_all_audio_when_the_output_cannot_be_written(self):
+        self.tee.output_recording_filename = "missing_directory/output.wav"
+        self._stop_after(300)
+        with self.assertRaises(FileNotFoundError):
+            self.tee.record()
+        self._assert_samples(["chunks/0.wav", "chunks/1.wav", "chunks/2.wav"], 300)
+        self.stream.close.assert_called_once_with()
+        self.client.write_srt_file.assert_called_once()
+
+    def test_recording_without_audio_keeps_the_previous_one(self):
+        self._stop_after(3)
+        self.tee.record()
+        self.tee.record()  # the server has already stopped
+        self._assert_recorded(3)
+
+    def test_second_recording_starts_empty(self):
+        self._stop_after(3)
+        self.tee.record()
+        self.stream.read.reset_mock()
+        self.client.recording = True
+        self.tee.record()
+        self._assert_recorded(3)
+
+    def test_recording_saved_outside_the_main_thread(self):
+        self._stop_after(3)
+        thread = threading.Thread(target=self.tee.record)
+        thread.start()
+        thread.join()
+        self._assert_recorded(3)
+
+    def _record_with_interrupt_at(self, step, n_reads, ended_by):
+        """
+        Record n_reads reads, then press Ctrl+C at the given step of what follows: a WAV file being opened, the
+        chunks being deleted, the stream being closed or a transcript being written. Returns whether it was reached.
+        """
+        self.tee = TranscriptionTeeClient([self.client], save_output_recording=True)
+        self.stream.read.reset_mock()
+        self.client.close_websocket.reset_mock()
+        self.client.recording = True
+        ended = False
+        steps = itertools.count(1)
+        reached = False
+
+        def interrupt_at_step(function):
+            def wrapper(*args, **kwargs):
+                nonlocal reached
+                if ended and threading.current_thread() is threading.main_thread() and next(steps) == step:
+                    reached = True
+                    signal.raise_signal(signal.SIGINT)
+                return function(*args, **kwargs)
+            return wrapper
+
+        def send_packet_to_server(packet):
+            nonlocal ended
+            if self.stream.read.call_count == n_reads:
+                ended = True
+                if ended_by == "Ctrl+C":
+                    signal.raise_signal(signal.SIGINT)
+                elif ended_by == "lost connection":
+                    raise websocket.WebSocketConnectionClosedException
+                else:
+                    self.client.recording = False
+
+        self.client.send_packet_to_server.side_effect = send_packet_to_server
+        self.client.write_srt_file.side_effect = interrupt_at_step(lambda path: None)
+        self.stream.close.side_effect = interrupt_at_step(lambda: None)
+        with patch("whisper_live.client.wave.open", interrupt_at_step(wave.open)), \
+                patch("whisper_live.client.shutil.rmtree", interrupt_at_step(shutil.rmtree)), \
+                contextlib.suppress(KeyboardInterrupt, websocket.WebSocketConnectionClosedException):
+            self.tee.record()
+        return reached
+
+    def test_interrupt_after_the_recording_ends_keeps_all_audio(self):
+        handler = signal.getsignal(signal.SIGINT)
+        # 236 reads of 4096 samples fill two chunk files exactly, 300 leave audio in memory
+        for n_reads, ended_by in itertools.product((3, 236, 300), ("server", "Ctrl+C", "lost connection")):
+            for step in itertools.count(1):
+                reached = False
+                with self.subTest(n_reads=n_reads, ended_by=ended_by, step=step):
+                    reached = self._record_with_interrupt_at(step, n_reads, ended_by)
+                    self._assert_recorded(n_reads)
+                    self.assertIs(signal.getsignal(signal.SIGINT), handler)
+                    if reached and ended_by != "Ctrl+C":
+                        self.client.close_websocket.assert_called_once_with()
+                    os.remove(self.tee.output_recording_filename)
+                if not reached:
+                    break
+            self.assertGreater(step, 3)
+
+    def test_interrupt_while_a_chunk_is_saved_keeps_all_audio(self):
+        save_chunk = self.tee.save_chunk
+
+        def save_chunk_with_interrupts(n_audio_file):
+            signal.raise_signal(signal.SIGINT)
+            save_chunk(n_audio_file)
+            signal.raise_signal(signal.SIGINT)
+        with patch.object(self.tee, "save_chunk", save_chunk_with_interrupts):
+            self.tee.record()
+        # the read that made the frames longer than 60 * 16000 bytes is the last one
+        self._assert_recorded(118)
+
+    def test_interrupt_ends_a_blocked_send(self):
+        def blocked_send(packet):
+            signal.raise_signal(signal.SIGINT)
+            time.sleep(0.01)
+            self.fail("Ctrl+C did not end the send")
+        self.client.send_packet_to_server.side_effect = blocked_send
+        self.tee.record()
+        self._assert_recorded(1)
+        self.client.close_websocket.assert_called_once_with()
+
+    def test_interrupt_during_the_read_skips_the_send(self):
+        # the send could block, and would then need a second Ctrl+C
+        def read_with_interrupt(n_frames, exception_on_overflow):
+            if self.stream.read.call_count == 3:
+                signal.raise_signal(signal.SIGINT)
+            return self._read(n_frames, exception_on_overflow)
+        self.stream.read.side_effect = read_with_interrupt
+        self.tee.record()
+        self._assert_recorded(3)
+        self.assertEqual(self.client.send_packet_to_server.call_count, 2)
+
+    def test_every_interrupt_reaches_a_blocked_cleanup(self):
+        def blocked_close():
+            # websocket-client can swallow the KeyboardInterrupt when it closes a connection
+            with contextlib.suppress(KeyboardInterrupt):
+                signal.raise_signal(signal.SIGINT)
+                time.sleep(0.01)
+            signal.raise_signal(signal.SIGINT)
+            time.sleep(0.01)
+            self.fail("Ctrl+C did not end the cleanup")
+        self.client.send_packet_to_server.side_effect = lambda packet: signal.raise_signal(signal.SIGINT)
+        self.client.close_websocket.side_effect = blocked_close
+        with self.assertRaises(KeyboardInterrupt):
+            self.tee.record()
+        self._assert_recorded(1)
+
+    def test_two_interrupts_at_once_end_the_recording(self):
+        def handler(signum, frame):
+            # the second Ctrl+C arrives while the handler of the first one runs
+            if not handler.called:
+                handler.called = True
+                signal.raise_signal(signal.SIGINT)
+            raise KeyboardInterrupt
+        handler.called = False
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, handler))
+        for interrupted in (self.stream.read, self.client.send_packet_to_server):
+            with self.subTest(interrupted=interrupted):
+                handler.called = False
+                self.stream.read.reset_mock()
+
+                def interrupt(*args, **kwargs):
+                    if self.stream.read.call_count == 3 and not handler.called:
+                        signal.raise_signal(signal.SIGINT)
+                    self.assertLess(self.stream.read.call_count, 5)
+                    return self._read(self.tee.chunk, False)
+                self.stream.read.side_effect = self._read
+                self.client.send_packet_to_server.side_effect = None
+                interrupted.side_effect = interrupt
+                self.tee.record()
+                self._assert_recorded(3)
 
 
 class TestNetworkStreamAudio(unittest.TestCase):

@@ -1,5 +1,6 @@
 import os
 import shutil
+import signal
 import wave
 
 import logging
@@ -487,6 +488,59 @@ class Client:
             continue
 
 
+class CtrlCFlag:
+    """
+    Context manager that turns Ctrl+C into a flag, so that a KeyboardInterrupt cannot cut short the saving of a
+    recording. It is only raised inside `interruptible()`, to get out of a call that blocks.
+
+    Attributes:
+        received (bool): Whether Ctrl+C was pressed.
+        can_raise (bool): Whether the next Ctrl+C also raises KeyboardInterrupt.
+    """
+    def __init__(self):
+        self.received = False
+        self.can_raise = False
+        self.previous_handler = None
+
+    def __enter__(self):
+        handler = signal.getsignal(signal.SIGINT)
+        # only the main thread gets KeyboardInterrupt, and only it may set a signal handler
+        if callable(handler) and threading.current_thread() is threading.main_thread():
+            self.previous_handler = handler
+            signal.signal(signal.SIGINT, self.handle)
+        return self
+
+    def __exit__(self, *exc_info):
+        self.restore()
+
+    def restore(self):
+        """Give Ctrl+C its previous effect again."""
+        # the application's handler may have installed another one
+        if self.previous_handler is not None and signal.getsignal(signal.SIGINT) == self.handle:
+            signal.signal(signal.SIGINT, self.previous_handler)
+
+    def handle(self, signum, frame):
+        # cleared first, so that a second Ctrl+C cannot raise while the first one is being handled
+        can_raise, self.can_raise = self.can_raise, False
+        try:
+            self.previous_handler(signum, frame)
+        except KeyboardInterrupt:
+            self.received = True
+            if can_raise:
+                raise
+        else:
+            self.can_raise = can_raise
+
+    def interruptible(self, function, *args):
+        """Call a function that Ctrl+C can interrupt, unless Ctrl+C was already pressed."""
+        try:
+            self.can_raise = True
+            if not self.received:
+                function(*args)
+        finally:
+            self.can_raise = False
+
+
 class TranscriptionTeeClient:
     """
     Client for handling audio recording, streaming, and transcription tasks via one or more
@@ -513,6 +567,7 @@ class TranscriptionTeeClient:
         self.output_recording_filename = output_recording_filename
         self.mute_audio_playback = mute_audio_playback
         self.frames = b""
+        self.chunk_threads = []
         self.p = pyaudio.PyAudio()
         self.stream = None
 
@@ -755,27 +810,40 @@ class TranscriptionTeeClient:
             args=(self.frames[:], f"chunks/{n_audio_file}.wav",),
         )
         t.start()
+        self.chunk_threads.append(t)
 
-    def finalize_recording(self, n_audio_file):
+    def save_recording(self, n_audio_file):
         """
-        Finalizes the recording process by saving any remaining audio frames,
-        closing the audio stream, and terminating the process.
+        Saves the audio frames not yet written to a chunk and combines all chunks
+        into the output recording, if `save_output_recording` is set and there is any audio.
 
         Args:
-        n_audio_file (int): The file index to be used if there are remaining audio frames to be saved.
-                            This index is incremented before use if the last chunk is saved.
+        n_audio_file (int): The index of the next chunk file, used for the remaining audio frames.
         """
-        if self.save_output_recording and len(self.frames):
+        if not self.save_output_recording:
+            return
+        if len(self.frames):
             self.write_audio_frames_to_file(
                 self.frames[:], f"chunks/{n_audio_file}.wav"
             )
             n_audio_file += 1
+        for t in self.chunk_threads:
+            t.join()
+        if n_audio_file:
+            self.write_output_recording(n_audio_file)
+        else:
+            # no audio: do not replace the output of an earlier recording with an empty one
+            shutil.rmtree("chunks")
+
+    def finalize_recording(self):
+        """
+        Finalizes the recording process after Ctrl+C by closing the audio stream and the
+        clients, and writing the transcripts. `record()` saves the recording itself before.
+        """
         self.stream.stop_stream()
         self.stream.close()
         self.p.terminate()
         self.close_all_clients()
-        if self.save_output_recording:
-            self.write_output_recording(n_audio_file)
         self.write_all_clients_srt()
 
     def record(self):
@@ -795,33 +863,46 @@ class TranscriptionTeeClient:
         # one resampler for the whole recording, so chunk boundaries don't click
         resampler = av.AudioResampler(format="s16", layout="mono", rate=self.rate)
         n_audio_file = 0
+        self.frames = b""
+        self.chunk_threads = []
         if self.save_output_recording:
             if os.path.exists("chunks"):
                 shutil.rmtree("chunks")
             os.makedirs("chunks")
-        try:
-            for _ in range(0, int(microphone_rate / self.chunk * self.record_seconds)):
-                if not any(client.recording for client in self.clients):
-                    break
-                data = self.stream.read(self.chunk, exception_on_overflow=False)
-                data = self.resample_microphone_chunk(resampler, data, microphone_rate)
-                self.frames += data
+        with CtrlCFlag() as ctrl_c:
+            try:
+                for _ in range(0, int(microphone_rate / self.chunk * self.record_seconds)):
+                    if ctrl_c.received or not any(client.recording for client in self.clients):
+                        break
+                    data = self.stream.read(self.chunk, exception_on_overflow=False)
+                    data = self.resample_microphone_chunk(resampler, data, microphone_rate)
+                    self.frames += data
 
-                audio_array = self.bytes_to_float_array(data)
+                    audio_array = self.bytes_to_float_array(data)
 
-                self.multicast_packet(audio_array.tobytes())
+                    # sending blocks for as long as the server does not read
+                    ctrl_c.interruptible(self.multicast_packet, audio_array.tobytes())
 
-                # save frames if more than a minute
-                if len(self.frames) > 60 * self.rate:
-                    if self.save_output_recording:
-                        self.save_chunk(n_audio_file)
-                        n_audio_file += 1
-                    self.frames = b""
-            self.stream.close()
-            self.write_all_clients_srt()
-
-        except KeyboardInterrupt:
-            self.finalize_recording(n_audio_file)
+                    # save frames if more than a minute
+                    if len(self.frames) > 60 * self.rate:
+                        if self.save_output_recording:
+                            self.save_chunk(n_audio_file)
+                            n_audio_file += 1
+                        self.frames = b""
+            except KeyboardInterrupt:
+                ctrl_c.received = True
+            finally:
+                # save first, as closing the stream and the clients can fail or hang
+                try:
+                    self.save_recording(n_audio_file)
+                finally:
+                    if not ctrl_c.received:
+                        self.stream.close()
+                        self.write_all_clients_srt()
+                    if ctrl_c.received:
+                        # the audio is safe now, and closing a client can hang
+                        ctrl_c.restore()
+                        self.finalize_recording()
 
     def open_microphone(self):
         stream_options = dict(format=self.format, channels=self.channels, input=True, frames_per_buffer=self.chunk)
