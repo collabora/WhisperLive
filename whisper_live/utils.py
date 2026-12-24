@@ -34,7 +34,10 @@ def _wrap_transcript(text, width, indent=""):
         if line:
             gap_width = len(gap) + sum(map(_is_wide, gap))
             word_width = len(word) + sum(map(_is_wide, word))
-            if columns + gap_width + word_width > width:
+            # A word too long for a fresh line starts here and is split below.
+            first = 2 if _is_wide(word[0]) else 1
+            needed = word_width if len(indent) + word_width <= width else first
+            if columns + gap_width + needed > width:
                 lines.append(line)
                 line, columns = indent, len(indent)
             else:

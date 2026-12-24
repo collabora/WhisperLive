@@ -114,6 +114,12 @@ class TestPrintTranscript(unittest.TestCase):
     def test_count_fullwidth_space_when_wrapping_later_words(self):
         self.assertEqual(_wrap_transcript("가\u3000나 다", 8), ["가\u3000나", "다"])
 
+    def test_split_overlong_word_on_current_line(self):
+        self.assertEqual(_wrap_transcript("가 abcdefghijklmnop", 12), ["가 abcdefghi", "jklmnop"])
+
+    def test_overlong_wide_word_needs_room_for_first_character(self):
+        self.assertEqual(_wrap_transcript("abcde 가나다라", 7), ["abcde", "가나다", "라"])
+
     @patch.dict(os.environ, COLUMNS="20")
     @patch("sys.stdout", new_callable=StringIO)
     def test_wrap_and_center_wide_text(self, mock_stdout):
