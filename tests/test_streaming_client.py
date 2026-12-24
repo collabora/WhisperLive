@@ -72,6 +72,25 @@ class TestPcmFormatConversion(StreamingClientTestCase):
         sent = np.frombuffer(mock_send.call_args[0][0], dtype=np.float32)
         self.assertAlmostEqual(float(sent[0]), 32767 / 32768.0, places=4)
 
+    def test_chunks_can_split_samples(self):
+        self._server_ready()
+        samples = np.array([0, 0.5, -0.25, -1.0, 0.125], dtype=np.float32)
+        raw = {"int16": (samples * 32768).astype(np.int16).tobytes(), "float32": samples.tobytes()}
+        for pcm_format, audio in raw.items():
+            for chunk_size in (1, 3, 5, 7):
+                with self.subTest(pcm_format=pcm_format, chunk_size=chunk_size):
+                    self.mock_ws_app.send.reset_mock()
+
+                    for i in range(0, len(audio), chunk_size):
+                        self.client.send(audio[i:i + chunk_size], pcm_format=pcm_format)
+
+                    packets = [call.args[0] for call in self.mock_ws_app.send.call_args_list]
+                    for packet in packets:
+                        self.assertGreater(len(packet), 0)
+                        self.assertEqual(len(packet) % 4, 0)
+                    sent = np.frombuffer(b"".join(packets), dtype=np.float32)
+                    np.testing.assert_array_equal(sent, samples)
+
     def test_unsupported_format_raises(self):
         self._server_ready()
         with self.assertRaises(ValueError):
@@ -81,6 +100,18 @@ class TestPcmFormatConversion(StreamingClientTestCase):
         self.client._closed = True
         with self.assertRaises(RuntimeError):
             self.client.send(b"\x00\x00", pcm_format="int16")
+
+    def test_send_array_centers_uint8_pcm(self):
+        self._server_ready()
+        samples = np.array([0, 127, 128, 129, 255], dtype=np.uint8)
+        original = samples.copy()
+
+        self.client.send_array(samples)
+
+        payload = self.mock_ws_app.send.call_args[0][0]
+        sent = np.frombuffer(payload, dtype=np.float32)
+        np.testing.assert_array_equal(sent, [-1.0, -1 / 128, 0.0, 1 / 128, 127 / 128])
+        np.testing.assert_array_equal(samples, original)
 
     def test_send_array_normalizes_integers(self):
         self._server_ready()

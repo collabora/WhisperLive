@@ -220,6 +220,8 @@ class TestServeClientOpenVINOSingleModelLock(unittest.TestCase):
         client = ServeClientOpenVINO.__new__(ServeClientOpenVINO)
         client.initial_prompt = None
         client.hotwords = None
+        client.language = "en"
+        client.task = "transcribe"
         client.transcriber = self.transcriber
         return client
 
@@ -251,6 +253,76 @@ class TestServeClientOpenVINOSingleModelLock(unittest.TestCase):
     def test_lock_not_used_without_single_model(self):
         with patch.object(ServeClientOpenVINO, "SINGLE_MODEL", None):
             self.assertEqual(self._lock_state_during_transcribe(), [False])
+
+
+class TestServeClientOpenVINOSharedDecodeOptions(unittest.TestCase):
+    def setUp(self):
+        self._start_patch(patch.object(ServeClientOpenVINO, "SINGLE_MODEL", None))
+        self._start_patch(patch("whisper_live.backend.openvino_backend.threading.Thread"))
+        self._start_patch(patch(
+            "whisper_live.backend.openvino_backend.Core",
+            return_value=SimpleNamespace(available_devices=["CPU"]),
+        ))
+        self._start_patch(patch(
+            "whisper_live.transcriber.transcriber_openvino.os.makedirs",
+        ))
+        self._start_patch(patch(
+            "whisper_live.transcriber.transcriber_openvino.os.path.exists",
+            return_value=True,
+        ))
+        ov_genai = self._start_patch(patch(
+            "whisper_live.transcriber.transcriber_openvino.ov_genai",
+        ))
+        self.pipeline = ov_genai.WhisperPipeline.return_value
+        self.config = self.pipeline.get_generation_config.return_value
+        self.config.is_multilingual = True
+        self.pipeline.generate.return_value.chunks = []
+
+    def _start_patch(self, mock_patch):
+        mock_obj = mock_patch.start()
+        self.addCleanup(mock_patch.stop)
+        return mock_obj
+
+    def _client(self, **kwargs):
+        return ServeClientOpenVINO(MagicMock(), client_uid="test-uid", **kwargs)
+
+    def _transcribe(self, client, **expected):
+        client.transcribe_audio(np.zeros(8, dtype=np.float32))
+        self.assertEqual(
+            self.pipeline.generate.call_args.kwargs,
+            {"return_timestamps": True, **expected},
+        )
+
+    def test_shared_model_dispatches_options_for_each_client(self):
+        first = self._client(
+            single_model=True, language="fr", task="translate", initial_prompt="first",
+        )
+        second = self._client(
+            single_model=True, language="<|de|>", task="transcribe", hotwords="second",
+        )
+        defaults = self._client(single_model=True, language=None, task=None)
+        self.assertIs(second.transcriber, first.transcriber)
+        self.assertIs(defaults.transcriber, first.transcriber)
+
+        self._transcribe(first, language="<|fr|>", task="translate", initial_prompt="first")
+        self._transcribe(second, language="<|de|>", task="transcribe", hotwords="second")
+        self._transcribe(defaults, language="<|en|>", task="transcribe")
+        self._transcribe(first, language="<|fr|>", task="translate", initial_prompt="first")
+        self.assertEqual(first.transcriber.language, "<|fr|>")
+        self.assertEqual(first.transcriber.task, "translate")
+
+    def test_english_only_shared_model_omits_language_and_task(self):
+        self.config.is_multilingual = False
+        self._client(single_model=True, language="fr", task="translate")
+        second = self._client(single_model=True, language="de", hotwords="second")
+        self._transcribe(second, hotwords="second")
+
+    def test_unshared_model_keeps_transcriber_defaults(self):
+        self._client(single_model=True, language="fr", task="translate")
+        unshared = self._client(single_model=False, language="de", task="transcribe")
+        unshared.transcriber.language = "<|es|>"
+        unshared.transcriber.task = "translate"
+        self._transcribe(unshared, language="<|es|>", task="translate")
 
 
 class TestServerForwardsInitialPromptHotwordsToOpenVINO(unittest.TestCase):
