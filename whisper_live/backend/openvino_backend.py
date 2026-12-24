@@ -135,13 +135,14 @@ class ServeClientOpenVINO(ServeClientBase):
             depends on the implementation of the `transcriber.transcribe` method but typically
             includes the transcribed text.
         """
+        options = {"initial_prompt": self.initial_prompt, "hotwords": self.hotwords}
+        if self.transcriber is ServeClientOpenVINO.SINGLE_MODEL:
+            # The cached transcriber was initialized for the first client.
+            # Keep decode options session-local without changing its defaults.
+            options.update(language=self.language, task=self.task)
         if ServeClientOpenVINO.SINGLE_MODEL:
             ServeClientOpenVINO.SINGLE_MODEL_LOCK.acquire()
-        result = self.transcriber.transcribe(
-            input_sample,
-            initial_prompt=self.initial_prompt,
-            hotwords=self.hotwords,
-        )
+        result = self.transcriber.transcribe(input_sample, **options)
         if ServeClientOpenVINO.SINGLE_MODEL:
             ServeClientOpenVINO.SINGLE_MODEL_LOCK.release()
         return result
