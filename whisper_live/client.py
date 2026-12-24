@@ -1234,7 +1234,9 @@ class StreamingTranscriptionClient:
         """
         if samples.ndim != 1:
             raise ValueError("Expected mono (1-D) array.")
-        if np.issubdtype(samples.dtype, np.integer):
+        if samples.dtype == np.uint8:
+            samples = (samples.astype(np.float32) - 128.0) / 128.0
+        elif np.issubdtype(samples.dtype, np.integer):
             info = np.iinfo(samples.dtype)
             samples = np.divide(
                 samples.astype(np.float32), max(abs(info.min), info.max), dtype=np.float32

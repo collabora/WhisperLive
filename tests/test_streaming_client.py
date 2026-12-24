@@ -101,6 +101,18 @@ class TestPcmFormatConversion(StreamingClientTestCase):
         with self.assertRaises(RuntimeError):
             self.client.send(b"\x00\x00", pcm_format="int16")
 
+    def test_send_array_centers_uint8_pcm(self):
+        self._server_ready()
+        samples = np.array([0, 127, 128, 129, 255], dtype=np.uint8)
+        original = samples.copy()
+
+        self.client.send_array(samples)
+
+        payload = self.mock_ws_app.send.call_args[0][0]
+        sent = np.frombuffer(payload, dtype=np.float32)
+        np.testing.assert_array_equal(sent, [-1.0, -1 / 128, 0.0, 1 / 128, 127 / 128])
+        np.testing.assert_array_equal(samples, original)
+
     def test_send_array_normalizes_integers(self):
         self._server_ready()
         for dtype in (np.int16, np.int32, np.int64):
