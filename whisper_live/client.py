@@ -194,17 +194,16 @@ class Client:
         """Processes transcript segments."""
         text = []
         for i, seg in enumerate(segments):
-            if not text or text[-1] != seg["text"]:
-                text.append(seg["text"].strip())
-                if i == len(segments) - 1 and not seg.get("completed", False):
-                    self.last_segment = seg
-                elif self.server_backend in self.TIMESTAMPED_BACKENDS and seg.get("completed", False):
-                    if translated:
-                        if (not self.translated_transcript or float(seg['start']) >= float(self.translated_transcript[-1]['end'])):
-                            self.translated_transcript.append(seg)
-                    else:
-                        if (not self.transcript or float(seg['start']) >= float(self.transcript[-1]['end'])):
-                            self.transcript.append(seg)
+            text.append(seg["text"].strip())
+            if i == len(segments) - 1 and not seg.get("completed", False):
+                self.last_segment = seg
+            elif self.server_backend in self.TIMESTAMPED_BACKENDS and seg.get("completed", False):
+                if translated:
+                    if (not self.translated_transcript or float(seg['start']) >= float(self.translated_transcript[-1]['end'])):
+                        self.translated_transcript.append(seg)
+                else:
+                    if (not self.transcript or float(seg['start']) >= float(self.transcript[-1]['end'])):
+                        self.transcript.append(seg)
         # update last received segment and last valid response time
         if not translated:
             # no trailing partial means the old one was completed or dropped
