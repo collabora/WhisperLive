@@ -1233,7 +1233,7 @@ class StreamingTranscriptionClient:
             )
         elif samples.dtype != np.float32:
             samples = samples.astype(np.float32)
-        self._client.send_packet_to_server(samples.tobytes())
+        self.send(samples.tobytes(), pcm_format="float32")
 
     @property
     def transcript(self) -> list:
