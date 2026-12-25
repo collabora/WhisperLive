@@ -68,5 +68,26 @@ class TestSingleModelLock(unittest.TestCase):
             self.assertEqual(self._lock_state_during_transcribe(), [False])
 
 
+class TestModelNameLanguage(unittest.TestCase):
+    """Only an English-only model name overrides the client's language."""
+
+    def _language(self, model):
+        with mock.patch.object(ServeClientFasterWhisper, "create_model"), \
+                mock.patch.object(ServeClientFasterWhisper, "speech_to_text"):
+            client = ServeClientFasterWhisper(mock.MagicMock(), model=model, language="de")
+        client.trans_thread.join()
+        return client.language
+
+    def test_name_that_only_ends_in_the_letters_en_keeps_client_language(self):
+        for model in ("/models/whisper-small-children", "user/whisper-large-golden"):
+            with self.subTest(model=model):
+                self.assertEqual(self._language(model), "de")
+
+    def test_english_only_names_force_english(self):
+        for model in ("small.en", "Systran/faster-distil-whisper-medium.en", "user/whisper-tiny-en", "/models/base_en"):
+            with self.subTest(model=model):
+                self.assertEqual(self._language(model), "en")
+
+
 if __name__ == "__main__":
     unittest.main()

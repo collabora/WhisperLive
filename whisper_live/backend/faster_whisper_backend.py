@@ -96,7 +96,8 @@ class ServeClientFasterWhisper(ServeClientBase):
         ]
 
         self.model_size_or_path = model
-        self.language = "en" if self.model_size_or_path.endswith("en") else language
+        # English-only names end in ".en" (or "-en"/"_en" in fine-tunes), not just any "en"
+        self.language = "en" if self.model_size_or_path.endswith((".en", "-en", "_en")) else language
         self.task = task
         self.initial_prompt = initial_prompt
         self.vad_parameters = vad_parameters or {"threshold": 0.5}
