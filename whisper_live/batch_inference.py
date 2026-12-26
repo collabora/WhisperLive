@@ -391,7 +391,7 @@ class BatchInferenceWorker:
                     logging.warning("[BatchInference] Language detection failed: %s", exc)
 
             for i, (req, *_) in enumerate(preprocessed):
-                lang = req.language or "en"
+                lang = (req.language or "en") if multilingual else "en"
                 probability = 1.0
                 if req.language is None and multilingual:
                     probability = 0.0
