@@ -176,13 +176,41 @@ class TestTranscriptDispatch(StreamingClientTestCase):
 class TestConnectLifecycle(StreamingClientTestCase):
     def test_connect_returns_after_ready(self):
         self._server_ready()
-        self.assertIs(self.client.connect(), self.client)
-        self.assertEqual(len(self.session_started), 1)
+        with self.client as client:
+            self.assertIs(client, self.client)
+            self.assertEqual(len(self.session_started), 1)
+            self.mock_ws_app.close.assert_not_called()
+            self._inner.recording = False
+        self.mock_ws_app.send.assert_called_once_with(Client.END_OF_AUDIO.encode(), websocket.ABNF.OPCODE_BINARY)
+        self.mock_ws_app.close.assert_called_once()
 
-    def test_connect_times_out(self):
-        self.client._ready_timeout = 0.1
+    def test_timeout_during_enter_closes_without_sending_audio(self):
+        self.client._ready_timeout = 0
+        with patch.object(self._inner.ws_thread, 'join', wraps=self._inner.ws_thread.join) as join:
+            with self.assertRaisesRegex(TimeoutError, "Timed out waiting for server ready"):
+                with self.client:
+                    self.fail("Should not enter the context")
+            join.assert_called_once()
+            self.assertIsNotNone(join.call_args.kwargs['timeout'])
+        self.assertNotIn(self._inner.uid, Client.INSTANCES)
+        self.client.close()
+        with self.assertRaisesRegex(RuntimeError, "already closed"):
+            self.client.connect()
+        self.mock_ws_app.close.assert_called_once()
+        self.mock_ws_app.send.assert_not_called()
+
+    def test_late_open_after_timeout_does_not_start_a_session(self):
+        self.client._ready_timeout = 0
         with self.assertRaises(TimeoutError):
             self.client.connect()
+
+        # run_forever may start after connect() has already given up.
+        self.mock_ws_app.close.reset_mock()
+        self._inner.on_open(self.mock_ws_app)
+        self.mock_ws_app.send.assert_not_called()
+        self.mock_ws_app.close.assert_called_once()
+        self._server_ready()
+        self.assertEqual(self.session_started, [])
 
     def test_connect_raises_on_server_error(self):
         self._inner.on_message(self.mock_ws_app, json.dumps({
@@ -190,8 +218,10 @@ class TestConnectLifecycle(StreamingClientTestCase):
             "status": "ERROR",
             "message": "boom",
         }))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "Server reported an error"):
             self.client.connect()
+        self.mock_ws_app.close.assert_called_once()
+        self.mock_ws_app.send.assert_not_called()
 
     def test_connect_raises_when_server_full(self):
         self._inner.on_message(self.mock_ws_app, json.dumps({
@@ -199,8 +229,30 @@ class TestConnectLifecycle(StreamingClientTestCase):
             "status": "WAIT",
             "message": 5,
         }))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(RuntimeError, "Server is full"):
             self.client.connect()
+        self.mock_ws_app.close.assert_called_once()
+        self.mock_ws_app.send.assert_not_called()
+
+    def test_connect_preserves_websocket_error_if_close_fails(self):
+        error = ConnectionError("handshake failed")
+        self._inner.on_error(self.mock_ws_app, error)
+        self.mock_ws_app.close.side_effect = OSError("socket already gone")
+        with self.assertRaises(RuntimeError) as raised:
+            self.client.connect()
+        self.assertIs(raised.exception.args[0], error)
+        self.mock_ws_app.close.assert_called_once()
+        self.assertNotIn(self._inner.uid, Client.INSTANCES)
+
+    def test_interrupt_during_handshake_stops_pending_socket(self):
+        sock = self.mock_ws_app.sock
+        sock.connected = False
+        with patch('whisper_live.client.time.sleep', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.client.connect()
+        sock.shutdown.assert_called_once()
+        self.mock_ws_app.close.assert_called_once()
+        self.mock_ws_app.send.assert_not_called()
 
     def test_close_sends_end_of_audio(self):
         self._server_ready()
