@@ -1050,12 +1050,37 @@ class _HookedClient(Client):
     """Client subclass that exposes lifecycle callbacks not available on the base class."""
 
     def __init__(self, *args, on_session_started=None, on_error_hook=None, on_close_hook=None, **kwargs):
+        self._aborted = False
         self._on_session_started = on_session_started
         self._on_error_hook = on_error_hook
         self._on_close_hook = on_close_hook
         super().__init__(*args, **kwargs)
 
+    def abort_connect(self):
+        """Stop an unsuccessful connection without waiting for a close handshake."""
+        self._aborted = True
+        self._client_initiated_close = True
+        Client.INSTANCES.pop(self.uid, None)
+        try:
+            # WebSocket.close() does nothing until the opening handshake completes.
+            sock = self.client_socket.sock
+            if sock is not None and not sock.connected:
+                sock.shutdown()
+            self.client_socket.close(timeout=0)
+        finally:
+            # A worker still connecting must not turn ready_timeout into an unbounded wait.
+            self.ws_thread.join(timeout=1)
+
+    def on_open(self, ws):
+        # A delayed run_forever() can reopen the socket after a timeout.
+        if self._aborted:
+            ws.close(timeout=0)
+            return
+        super().on_open(ws)
+
     def on_message(self, ws, message):
+        if self._aborted:
+            return
         was_recording = self.recording
         super().on_message(ws, message)
         if not was_recording and self.recording and self._on_session_started:
@@ -1064,7 +1089,7 @@ class _HookedClient(Client):
     def on_error(self, ws, error):
         # websocket-client surfaces the server's CLOSE control frame (opcode 8)
         # through on_error during shutdown; a normal close is not an error.
-        if getattr(error, "opcode", None) == 8:
+        if self._aborted or getattr(error, "opcode", None) == 8:
             return
         if self._on_error_hook:
             self._on_error_hook(error)
@@ -1187,7 +1212,22 @@ class StreamingTranscriptionClient:
             self._on_partial_transcript(last["text"].strip(), [last])
 
     def connect(self) -> "StreamingTranscriptionClient":
-        """Block until the server is ready. Returns self for use as a context manager."""
+        """Block until the server is ready. On failure, retry with a new client."""
+        if self._closed:
+            raise RuntimeError("Client is already closed.")
+        try:
+            self._wait_for_ready()
+        except BaseException:
+            # A failed __enter__ gets no __exit__, and there is no audio to flush.
+            self._closed = True
+            try:
+                self._client.abort_connect()
+            except Exception as error:
+                logging.warning("Error aborting WebSocket connection: %s", error)
+            raise
+        return self
+
+    def _wait_for_ready(self) -> None:
         deadline = time.time() + self._ready_timeout
         while not self._client.recording:
             if self._client.server_error:
@@ -1197,7 +1237,6 @@ class StreamingTranscriptionClient:
             if time.time() > deadline:
                 raise TimeoutError("Timed out waiting for server ready.")
             time.sleep(0.05)
-        return self
 
     def send(self, audio_bytes: bytes, pcm_format: PcmFormat = "int16") -> None:
         """Send one PCM chunk. Any chunk size is fine; must be mono 16 kHz.
