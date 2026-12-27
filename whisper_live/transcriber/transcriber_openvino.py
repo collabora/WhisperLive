@@ -24,7 +24,9 @@ class WhisperOpenVINO(object):
         self.language = language
         self.task = task
 
-    def transcribe(self, input_audio, initial_prompt=None, hotwords=None):
+    def transcribe(
+        self, input_audio, initial_prompt=None, hotwords=None, *, language=None, task=None
+    ):
         # Passed per call (not stored on the instance) so clients sharing one
         # transcriber under single_model=True each get their own options.
         # OpenVINO GenAI rejects explicit None values for string properties.
@@ -34,8 +36,8 @@ class WhisperOpenVINO(object):
         if hotwords is not None:
             options["hotwords"] = hotwords
         if self.is_multilingual:
-            options["language"] = self.language
-            options["task"] = self.task
+            options["language"] = self.language if language is None else language
+            options["task"] = self.task if task is None else task
         outputs = self.model.generate(
             input_audio,
             return_timestamps=True,

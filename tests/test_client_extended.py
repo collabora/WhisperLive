@@ -246,6 +246,21 @@ class TestClientSrtWriting(unittest.TestCase):
                 with open(path, encoding="utf-8") as subtitles:
                     self.assertEqual(subtitles.read(), f"1\n00:00:00,000 --> 00:00:01,500\n{text}\n\n")
 
+    def test_keeps_segments_that_repeat_the_previous_text(self):
+        # Japanese, Chinese and translated segments have no leading space.
+        segments = [
+            {"start": "0.000", "end": "1.000", "text": "はい", "completed": True},
+            {"start": "1.000", "end": "2.000", "text": "はい", "completed": True},
+        ]
+        partial = {"start": "2.000", "end": "3.000", "text": "はい", "completed": False}
+        for _ in range(2):  # The server resends recent segments.
+            self.client.on_message(None, json.dumps({"uid": self.client.uid, "segments": segments + [partial]}))
+            self.client.on_message(None, json.dumps({"uid": self.client.uid, "translated_segments": segments}))
+
+        self.assertEqual(self.client.transcript, segments)
+        self.assertEqual(self.client.translated_transcript, segments)
+        self.assertEqual(self.client.last_segment, partial)
+
     def test_write_srt_empty_transcript_with_last_segment(self):
         self.client.transcript = []
         self.client.last_segment = {"start": "0.000", "end": "1.000", "text": "final"}

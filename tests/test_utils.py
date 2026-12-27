@@ -4,7 +4,7 @@ import unittest
 from io import StringIO
 from unittest.mock import patch
 
-from whisper_live.utils import format_time, create_srt_file, print_transcript, clear_screen
+from whisper_live.utils import format_time, create_srt_file, print_transcript, clear_screen, _wrap_transcript
 
 
 class TestFormatTime(unittest.TestCase):
@@ -97,6 +97,41 @@ class TestCreateSrtFile(unittest.TestCase):
 
 
 class TestPrintTranscript(unittest.TestCase):
+    @patch.dict(os.environ, COLUMNS="20")
+    def test_keep_quantity_together_after_wide_text(self):
+        for space in ("\u00a0", "\u202f"):
+            with self.subTest(space=space), patch("sys.stdout", new_callable=StringIO) as mock_stdout:
+                quantity = f"10{space}kg"
+                print_transcript([f"猫 weighs {quantity}"], max_lines=1)
+                self.assertEqual(mock_stdout.getvalue(), quantity.center(20) + "\n")
+
+    def test_preserve_fullwidth_space_at_exact_fit(self):
+        self.assertEqual(_wrap_transcript("가\u3000나", 6), ["가\u3000나"])
+
+    def test_wrap_before_word_after_fullwidth_space(self):
+        self.assertEqual(_wrap_transcript("가\u3000나", 5), ["가", "나"])
+
+    def test_count_fullwidth_space_when_wrapping_later_words(self):
+        self.assertEqual(_wrap_transcript("가\u3000나 다", 8), ["가\u3000나", "다"])
+
+    def test_split_overlong_word_on_current_line(self):
+        self.assertEqual(_wrap_transcript("가 abcdefghijklmnop", 12), ["가 abcdefghi", "jklmnop"])
+
+    def test_overlong_wide_word_needs_room_for_first_character(self):
+        self.assertEqual(_wrap_transcript("abcde 가나다라", 7), ["abcde", "가나다", "라"])
+
+    @patch.dict(os.environ, COLUMNS="20")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_wrap_and_center_wide_text(self, mock_stdout):
+        print_transcript(["한글 자막 ABCD"], max_lines=1)
+        self.assertEqual(mock_stdout.getvalue(), "        ABCD        \n")
+
+    @patch.dict(os.environ, COLUMNS="20")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_wrap_unspaced_wide_text(self, mock_stdout):
+        print_transcript(["가나다라마바사아"])
+        self.assertEqual(mock_stdout.getvalue(), "    가나다라마바    \n        사아        \n")
+
     @patch("sys.stdout", new_callable=StringIO)
     def test_clear_screen_uses_ansi(self, mock_stdout):
         clear_screen()

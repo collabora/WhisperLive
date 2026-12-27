@@ -3,6 +3,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import nullcontext
 import ctranslate2
 from huggingface_hub import snapshot_download
 
@@ -256,19 +257,17 @@ class ServeClientFasterWhisper(ServeClientBase):
             return request.result
 
         # Original lock-based path (backward compatible)
-        if ServeClientFasterWhisper.SINGLE_MODEL:
-            ServeClientFasterWhisper.SINGLE_MODEL_LOCK.acquire()
-        result, info = self.transcriber.transcribe(
-            input_sample,
-            initial_prompt=self.initial_prompt,
-            language=self.language,
-            task=self.task,
-            vad_filter=self.use_vad,
-            vad_parameters=self.vad_parameters if self.use_vad else None,
-            hotwords=self.hotwords,
-            word_timestamps=self.word_timestamps)
-        if ServeClientFasterWhisper.SINGLE_MODEL:
-            ServeClientFasterWhisper.SINGLE_MODEL_LOCK.release()
+        lock = ServeClientFasterWhisper.SINGLE_MODEL_LOCK if ServeClientFasterWhisper.SINGLE_MODEL else nullcontext()
+        with lock:
+            result, info = self.transcriber.transcribe(
+                input_sample,
+                initial_prompt=self.initial_prompt,
+                language=self.language,
+                task=self.task,
+                vad_filter=self.use_vad,
+                vad_parameters=self.vad_parameters if self.use_vad else None,
+                hotwords=self.hotwords,
+                word_timestamps=self.word_timestamps)
 
         if self.language is None and info is not None:
             self.set_language(info)
