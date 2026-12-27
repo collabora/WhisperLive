@@ -105,6 +105,12 @@ class TestPrintTranscript(unittest.TestCase):
                 print_transcript([f"猫 weighs {quantity}"], max_lines=1)
                 self.assertEqual(mock_stdout.getvalue(), quantity.center(20) + "\n")
 
+    @patch.dict(os.environ, COLUMNS="20")
+    @patch("sys.stdout", new_callable=StringIO)
+    def test_narrow_timestamp_keeps_the_transcript_visible(self, mock_stdout):
+        print_transcript([{"start": 0.0, "end": 1.0, "text": "Hello world!"}], timestamps=True, max_lines=1)
+        self.assertEqual(mock_stdout.getvalue(), "Hello world!".center(20) + "\n")
+
     def test_preserve_fullwidth_space_at_exact_fit(self):
         self.assertEqual(_wrap_transcript("가\u3000나", 6), ["가\u3000나"])
 
