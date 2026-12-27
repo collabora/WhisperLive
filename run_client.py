@@ -1,7 +1,7 @@
 from functools import partial
 from pathlib import Path
 import sys
-from whisper_live.client import TranscriptionClient
+from whisper_live.client import Client, TranscriptionClient
 import argparse
 
 
@@ -19,6 +19,8 @@ if __name__ == '__main__':
                           type=str,
                           nargs='+',
                           help='Files to transcribe, separated by spaces. '
+                              'Subtitles use output.srt and output_translated.srt, '
+                              'with _2, _3, etc. added before .srt for later files. '
                               'If not provided, will use microphone input.')
     parser.add_argument('--output_file', '-o',
                           type=str,
@@ -104,6 +106,13 @@ if __name__ == '__main__':
     for file_path in valid_files:
         print(f"  - {file_path}")
 
-    for f in valid_files:
-        client = create_client()
-        client(f)
+    for index, f in enumerate(valid_files, start=1):
+        suffix = "" if index == 1 else f"_{index}"
+        client = create_client(
+            output_transcription_path=f"./output{suffix}.srt",
+            translation_srt_file_path=f"./output_translated{suffix}.srt",
+        )
+        try:
+            client(f)
+        finally:
+            Client.INSTANCES.pop(client.client.uid, None)
