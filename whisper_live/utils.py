@@ -20,12 +20,13 @@ def _is_wide(char):
 
 
 def _wrap_transcript(text, width, indent=""):
-    if text.isascii() or not any(map(_is_wide, text)):
-        return textwrap.wrap(text, width=width, subsequent_indent=indent)
-
     # Leave room for at least one wide character after the timestamp.
     if len(indent) + 2 > width:
         indent = ""
+
+    if text.isascii() or not any(map(_is_wide, text)):
+        return textwrap.wrap(text, width=width, subsequent_indent=indent)
+
     lines = []
     line = ""
     columns = 0
