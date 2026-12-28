@@ -367,6 +367,40 @@ class TestRecordMicrophoneRate(unittest.TestCase):
             self.tee.record()
 
 
+class TestInterruptFilePlayback(unittest.TestCase):
+    """Ctrl+C while a file is transcribed writes the subtitles received so far."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.wav_path = os.path.join(directory.name, "audio.wav")
+        with wave.open(self.wav_path, "wb") as wavfile:
+            wavfile.setnchannels(1)
+            wavfile.setsampwidth(2)
+            wavfile.setframerate(16000)
+            wavfile.writeframes(bytes(32000))
+        self.mock_pyaudio = patch("whisper_live.client.pyaudio.PyAudio").start()
+        self.addCleanup(patch.stopall)
+
+    def _interrupt(self, mute_audio_playback):
+        client = MagicMock(recording=True)
+        client.send_packet_to_server.side_effect = KeyboardInterrupt
+        tee = TranscriptionTeeClient([client], mute_audio_playback=mute_audio_playback)
+        tee.play_file(self.wav_path)
+        client.close_websocket.assert_called_once_with()
+        client.write_srt_file.assert_called_once_with(client.srt_file_path)
+        return tee
+
+    def test_interrupt_with_muted_playback(self):
+        self._interrupt(mute_audio_playback=True)
+        self.mock_pyaudio.return_value.open.assert_not_called()
+
+    def test_interrupt_with_audible_playback(self):
+        tee = self._interrupt(mute_audio_playback=False)
+        tee.stream.stop_stream.assert_called_once_with()
+        tee.stream.close.assert_called_once_with()
+
+
 class TestNetworkStreamAudio(unittest.TestCase):
     """RTSP and HLS audio reaches the server as 16 kHz mono float32."""
 

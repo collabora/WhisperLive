@@ -634,8 +634,9 @@ class TranscriptionTeeClient:
 
             except KeyboardInterrupt:
                 wavfile.close()
-                self.stream.stop_stream()
-                self.stream.close()
+                if self.stream:
+                    self.stream.stop_stream()
+                    self.stream.close()
                 self.p.terminate()
                 self.close_all_clients()
                 self.write_all_clients_srt()
