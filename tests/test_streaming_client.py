@@ -101,6 +101,19 @@ class TestPcmFormatConversion(StreamingClientTestCase):
         with self.assertRaises(RuntimeError):
             self.client.send(b"\x00\x00", pcm_format="int16")
 
+    def test_send_array_after_close_raises(self):
+        self.client._closed = True
+        with patch.object(self._inner, 'send_packet_to_server') as mock_send:
+            with self.assertRaises(RuntimeError):
+                self.client.send_array(np.array([0.25], dtype=np.float32))
+            mock_send.assert_not_called()
+
+    def test_send_array_ignores_empty_input(self):
+        self._server_ready()
+        with patch.object(self._inner, 'send_packet_to_server') as mock_send:
+            self.client.send_array(np.array([], dtype=np.int16))
+            mock_send.assert_not_called()
+
     def test_send_array_centers_uint8_pcm(self):
         self._server_ready()
         samples = np.array([0, 127, 128, 129, 255], dtype=np.uint8)
