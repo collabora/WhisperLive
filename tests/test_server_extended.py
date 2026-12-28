@@ -1262,6 +1262,46 @@ class TestStreamLanguageEvent(unittest.TestCase):
         self.assertEqual(transcriber.transcribe.call_args.kwargs["hotwords"], "WhisperLive,Collabora")
 
 
+class TestRestRequestMetrics(unittest.TestCase):
+    """Streamed and plain REST transcriptions are counted the same way."""
+
+    def _post(self, stream):
+        import io
+        from fastapi.testclient import TestClient
+
+        server = TranscriptionServer()
+        server.client_manager = ClientManager(max_clients=2, max_connection_time=60)
+        client = TestClient(server.build_rest_app("faster_whisper"))
+        with patch("whisper_live.server.wl_metrics.track_rest_request") as track_request, \
+                patch("whisper_live.server.wl_metrics.track_error") as track_error:
+            resp = client.post(
+                "/v1/audio/transcriptions",
+                files={"file": ("test.wav", io.BytesIO(b"\x00" * 100), "audio/wav")},
+                data={"stream": "true" if stream else "false"},
+            )
+            resp.read()
+        return track_request, track_error
+
+    @patch("whisper_live.server.WhisperModel")
+    def test_successful_request_is_counted(self, mock_model_cls):
+        transcriber = MagicMock()
+        mock_model_cls.return_value = transcriber
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                transcriber.transcribe.return_value = (iter([_make_segment()]), _make_transcription_info())
+                track_request, track_error = self._post(stream)
+                track_request.assert_called_once_with(endpoint="transcriptions", status=200)
+                track_error.assert_not_called()
+
+    @patch("whisper_live.server.WhisperModel", side_effect=RuntimeError("model error"))
+    def test_failed_request_is_counted_as_error(self, mock_model_cls):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                track_request, track_error = self._post(stream)
+                track_request.assert_called_once_with(endpoint="transcriptions", status=500)
+                track_error.assert_called_once_with("rest_transcription")
+
+
 class TestRestTranscribeOptions(unittest.TestCase):
     """The REST endpoint passes VAD and decoding fields only when the client sets them."""
 

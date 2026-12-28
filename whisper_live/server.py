@@ -817,8 +817,12 @@ class TranscriptionServer:
                     seg_dict = apply_segment_post_processor(self.segment_post_processor, seg_dict)
                     yield f"data: {json.dumps(seg_dict)}\n\n"
 
+                wl_metrics.track_rest_request(endpoint="transcriptions", status=200)
                 yield "data: [DONE]\n\n"
             except Exception as e:
+                # count it like the non-streamed request, whose 500 the client sees as an error event here
+                wl_metrics.track_rest_request(endpoint="transcriptions", status=500)
+                wl_metrics.track_error("rest_transcription")
                 yield f"data: {json.dumps({'error': str(e)})}\n\n"
             finally:
                 if tmp_path and os.path.exists(tmp_path):
