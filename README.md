@@ -207,7 +207,7 @@ client(rtsp_url="rtsp://admin:admin@192.168.0.1/rtsp")
 
 - To transcribe from a HLS stream:
 ```python
-client(hls_url="http://as-hls-ww-live.akamaized.net/pool_904/live/ww/bbc_1xtra/bbc_1xtra.isml/bbc_1xtra-audio%3d96000.norewind.m3u8")
+client(hls_url="https://test-streams.mux.dev/tos_ismc/tos_audio/index.m3u8")
 ```
 
 ## Advanced Features
@@ -273,6 +273,8 @@ Batch multiple client sessions into single GPU calls for higher throughput:
 python3 run_server.py --port 9090 --backend faster_whisper \
   --batch_inference --batch_max_size 8 --batch_window_ms 50
 ```
+
+See the [Whisper transcription lab](https://arcmira.com/speech-glossary/asr/whisper-transcription) for interactive 30s Mel chunking, VAD gating, and CTranslate2 decode/VRAM comparisons.
 
 #### Raw PCM Input
 Accept raw PCM int16 audio from clients (useful for embedded devices):
