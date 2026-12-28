@@ -68,5 +68,57 @@ class TestSingleModelLock(unittest.TestCase):
             self.assertEqual(self._lock_state_during_transcribe(), [False])
 
 
+class TestModelLanguage(unittest.TestCase):
+    """The loaded model, not its name, decides whether the client's language is used."""
+
+    def _client(self, name, multilingual, single_model=False):
+        transcriber = mock.MagicMock()
+        transcriber.model.is_multilingual = multilingual
+        transcriber.transcribe.return_value = ([], None)
+
+        def create_model(client, device):
+            client.transcriber = transcriber
+
+        shared = transcriber if single_model else None
+        with mock.patch.object(ServeClientFasterWhisper, "create_model", create_model), \
+                mock.patch.object(ServeClientFasterWhisper, "speech_to_text"), \
+                mock.patch.object(ServeClientFasterWhisper, "SINGLE_MODEL", shared):
+            client = ServeClientFasterWhisper(
+                mock.MagicMock(), model=name, language="de", single_model=single_model)
+        client.trans_thread.join()
+        return client
+
+    def _languages_used(self, client):
+        """The language of a serial transcription and of a batched request."""
+        audio = np.zeros(16000, dtype=np.float32)
+        with mock.patch.object(ServeClientFasterWhisper, "BATCH_WORKER", None), \
+                mock.patch.object(ServeClientFasterWhisper, "SINGLE_MODEL", None):
+            client.transcribe_audio(audio)
+        serial = client.transcriber.transcribe.call_args.kwargs["language"]
+
+        worker = mock.MagicMock()
+        worker.submit.side_effect = lambda request: (
+            setattr(request, "result", []), request.future.set())
+        client.word_timestamps = True  # skips feature extraction
+        with mock.patch.object(ServeClientFasterWhisper, "BATCH_WORKER", worker):
+            client.transcribe_audio(audio)
+        return serial, worker.submit.call_args.args[0].language
+
+    def test_multilingual_model_with_english_looking_name_keeps_language(self):
+        for name in ("small.en", "/models/whisper-small-children", "user/whisper-tiny-en"):
+            with self.subTest(name=name):
+                self.assertEqual(self._languages_used(self._client(name, True)), ("de", "de"))
+
+    def test_english_only_model_with_any_name_uses_english(self):
+        for single_model in (False, True):
+            with self.subTest(single_model=single_model):
+                client = self._client("/models/baseen", False, single_model)
+                self.assertEqual(self._languages_used(client), ("en", "en"))
+
+    def test_null_model_is_still_refused(self):
+        with self.assertRaises(ValueError):
+            ServeClientFasterWhisper(mock.MagicMock(), model=None)
+
+
 if __name__ == "__main__":
     unittest.main()

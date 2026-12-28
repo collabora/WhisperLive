@@ -221,6 +221,19 @@ class TestBatchInferenceWorker(unittest.TestCase):
             self.assertEqual(request.info.language, "en")
             self.assertEqual(request.info.language_probability, 0.0)
 
+    @mock.patch("whisper_live.batch_inference.get_suppressed_tokens", return_value=[-1])
+    @mock.patch("whisper_live.batch_inference.Tokenizer")
+    def test_english_only_model_reports_english(self, mock_tokenizer_cls, mock_suppress):
+        """An English-only model decodes English, so it must not report the requested language."""
+        self._mock_multi_path(mock_tokenizer_cls, n_items=2)
+        requests = [BatchRequest(audio=self._make_audio(), language="de", use_vad=False) for _ in range(2)]
+
+        self.worker._process_batch(requests)
+
+        for req in requests:
+            self.assertIsNone(req.error)
+            self.assertEqual(req.info.language, "en")
+
     def test_error_propagation(self):
         """Transcriber errors should propagate to the request without crashing the worker."""
         self.mock_transcriber.transcribe.side_effect = RuntimeError("GPU OOM")

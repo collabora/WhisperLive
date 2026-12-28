@@ -96,7 +96,7 @@ class ServeClientFasterWhisper(ServeClientBase):
         ]
 
         self.model_size_or_path = model
-        self.language = "en" if self.model_size_or_path.endswith("en") else language
+        self.language = language
         self.task = task
         self.initial_prompt = initial_prompt
         self.vad_parameters = vad_parameters or {"threshold": 0.5}
@@ -105,7 +105,7 @@ class ServeClientFasterWhisper(ServeClientBase):
         device, self.compute_type = select_device_and_compute_type()
 
         if self.model_size_or_path is None:
-            return
+            raise ValueError("model must not be null")
         logging.info(f"Using Device={device} with precision {self.compute_type}")
     
         try:
@@ -127,6 +127,10 @@ class ServeClientFasterWhisper(ServeClientBase):
             }))
             self.websocket.close()
             return
+
+        # An English-only model cannot use another language, whatever its name is
+        if not self.transcriber.model.is_multilingual:
+            self.language = "en"
 
         self.use_vad = use_vad
 
