@@ -1,4 +1,5 @@
 import json
+import socket
 import time
 import unittest
 from unittest.mock import patch, MagicMock
@@ -253,6 +254,30 @@ class TestConnectLifecycle(StreamingClientTestCase):
         sock.shutdown.assert_called_once()
         self.mock_ws_app.close.assert_called_once()
         self.mock_ws_app.send.assert_not_called()
+
+    def test_timeout_interrupts_pending_handshake_before_close(self):
+        transport, peer = socket.socketpair()
+        # Keep the descriptor alive, as a blocking recv can do on Linux.
+        with transport, peer, transport.makefile("rb"):
+            peer.settimeout(1)
+            sock = self.mock_ws_app.sock = websocket.WebSocket()
+            sock.sock = transport
+            self.client._ready_timeout = 0
+            with self.assertRaises(TimeoutError):
+                self.client.connect()
+            self.assertEqual(peer.recv(1), b"")
+            self.assertIsNone(sock.sock)
+
+    def test_handshake_transport_already_closed(self):
+        sock = self.mock_ws_app.sock
+        sock.connected = False
+        sock.sock.shutdown.side_effect = OSError("already closed")
+        self.client._ready_timeout = 0
+        with self.assertRaises(TimeoutError):
+            self.client.connect()
+        sock.sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+        sock.shutdown.assert_called_once_with()
+        self.mock_ws_app.close.assert_called_once_with(timeout=0)
 
     def test_close_sends_end_of_audio(self):
         self._server_ready()

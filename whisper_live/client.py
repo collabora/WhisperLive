@@ -1,5 +1,6 @@
 import os
 import shutil
+import socket
 import wave
 
 import logging
@@ -1065,6 +1066,13 @@ class _HookedClient(Client):
             # WebSocket.close() does nothing until the opening handshake completes.
             sock = self.client_socket.sock
             if sock is not None and not sock.connected:
+                # close() alone may leave the worker blocked reading the HTTP upgrade.
+                transport = sock.sock
+                if transport is not None:
+                    try:
+                        transport.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass  # The worker may already have closed the socket.
                 sock.shutdown()
             self.client_socket.close(timeout=0)
         finally:
