@@ -100,6 +100,10 @@ class ClientManager:
         """
         self.clients = {}
         self.start_times = {}
+        # Slots handed out by try_admit() whose client is still being built.
+        # They count against max_clients so that a burst of handshakes cannot
+        # all pass the capacity check before the first one is registered.
+        self.pending = {}
         self.max_clients = max_clients
         self.max_connection_time = max_connection_time
         self.lock = threading.Lock()
@@ -113,6 +117,7 @@ class ClientManager:
             client: The client object to be added and tracked.
         """
         with self.lock:
+            self.pending.pop(websocket, None)
             self.clients[websocket] = client
             self.start_times[websocket] = time.time()
 
@@ -160,9 +165,53 @@ class ClientManager:
                     wait_time = current_client_time_remaining
         return wait_time / 60 if wait_time is not None else 0
 
+    def _remaining_minutes_locked(self):
+        """Minutes until the soonest slot frees up. The caller holds ``self.lock``."""
+        now = time.time()
+        remaining = [self.max_connection_time - (now - t) for t in self.start_times.values()]
+        # A slot still being initialized has no deadline yet; it frees up no
+        # later than a full connection time from now.
+        if self.pending:
+            remaining.append(self.max_connection_time)
+        return min(remaining) / 60 if remaining else 0
+
+    def try_admit(self, websocket, options):
+        """
+        Atomically admits a client if a slot is free, reserving it for ``websocket``.
+
+        Building a backend can take seconds, so capacity must be claimed here and
+        not when the finished client is registered: otherwise every handshake in
+        that window sees the same free slot. The reservation is converted by
+        ``add_client`` and must be returned with ``release`` when the connection
+        ends up with no client. A full server is told to wait, outside the lock so
+        a stalled socket cannot block other connections.
+
+        Args:
+            websocket: The websocket of the client attempting to connect.
+            options: A dictionary of options that includes the client's ``uid``.
+
+        Returns:
+            True if a slot was reserved, False if the server is full.
+        """
+        with self.lock:
+            if len(self.clients) + len(self.pending) < self.max_clients:
+                self.pending[websocket] = time.time()
+                return True
+            wait_time_minutes = self._remaining_minutes_locked()
+        response = {"uid": options["uid"], "status": "WAIT", "message": wait_time_minutes}
+        websocket.send(json.dumps(response))
+        return False
+
+    def release(self, websocket):
+        """Returns a slot reserved by ``try_admit`` that never became a client."""
+        with self.lock:
+            self.pending.pop(websocket, None)
+
     def is_server_full(self, websocket, options):
         """
         Checks if the server is at its maximum client capacity and sends a wait message to the client if necessary.
+
+        When there is room this reserves a slot (see ``try_admit``).
 
         Args:
             websocket: The websocket of the client attempting to connect.
@@ -171,18 +220,7 @@ class ClientManager:
         Returns:
             True if the server is full, False otherwise.
         """
-        with self.lock:
-            if len(self.clients) >= self.max_clients:
-                wait_time = None
-                for start_time in self.start_times.values():
-                    remaining = self.max_connection_time - (time.time() - start_time)
-                    if wait_time is None or remaining < wait_time:
-                        wait_time = remaining
-                wait_time_minutes = wait_time / 60 if wait_time is not None else 0
-                response = {"uid": options["uid"], "status": "WAIT", "message": wait_time_minutes}
-                websocket.send(json.dumps(response))
-                return True
-            return False
+        return not self.try_admit(websocket, options)
 
     def is_client_timeout(self, websocket):
         """
@@ -590,16 +628,20 @@ class TranscriptionServer:
 
     def handle_new_connection(self, websocket, faster_whisper_custom_model_path,
                               whisper_tensorrt_path, trt_multilingual, trt_py_session=False):
+        admitted = False
         try:
             logging.info("New client connected")
             options = websocket.recv()
             options = json.loads(options)
 
             self.use_vad = options.get('use_vad')
-            if self.client_manager.is_server_full(websocket, options):
+            # Reserve the slot now: the client is only registered once its
+            # backend is built, and every handshake in between must see it taken.
+            if not self.client_manager.try_admit(websocket, options):
                 wl_metrics.track_connection_rejected(reason="full")
                 websocket.close()
                 return False  # Indicates that the connection should not continue
+            admitted = True
             refusal = self.batch_admission_refusal(websocket, options)
             if refusal:
                 wl_metrics.track_connection_rejected(reason=refusal)
@@ -614,6 +656,9 @@ class TranscriptionServer:
                 self.vad_detector = VoiceActivityDetector(frame_rate=self.RATE)
             self.initialize_client(websocket, options, faster_whisper_custom_model_path,
                                    whisper_tensorrt_path, trt_multilingual, trt_py_session=trt_py_session)
+            if not self.client_manager.get_client(websocket):
+                # initialize_client reported the failure to the client and closed it.
+                return False
             wl_metrics.track_connection_opened()
             return True
         except json.JSONDecodeError:
@@ -625,6 +670,12 @@ class TranscriptionServer:
         except Exception as e:
             logging.error(f"Error during new connection initialization: {str(e)}")
             return False
+        finally:
+            if admitted:
+                # No-op once add_client converted the reservation into a client.
+                self.client_manager.release(websocket)
+                if not self.client_manager.get_client(websocket):
+                    self.audio_formats.pop(websocket, None)
 
     def process_audio_frames(self, websocket):
         frame_np = self.get_audio_from_websocket(websocket)
