@@ -1062,9 +1062,12 @@ class _HookedClient(Client):
             self._on_session_started()
 
     def on_error(self, ws, error):
-        # websocket-client surfaces the server's CLOSE control frame (opcode 8)
-        # through on_error during shutdown; a normal close is not an error.
-        if getattr(error, "opcode", None) == 8:
+        # websocket-client may pass the CLOSE frame itself or a closed
+        # connection exception carrying the server's close code.
+        if getattr(error, "opcode", None) == websocket.ABNF.OPCODE_CLOSE:
+            return
+        if (isinstance(error, websocket.WebSocketConnectionClosedException)
+                and getattr(error, "status_code", None) == self.NORMAL_CLOSURE):
             return
         if self._on_error_hook:
             self._on_error_hook(error)
