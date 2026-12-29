@@ -253,8 +253,6 @@ class TranscriptionServer:
 
     def __init__(self):
         self.client_manager = None
-        self.no_voice_activity_chunks = 0
-        self.use_vad = True
         self.single_model = False
         self.batch_config = None
         self.admission_limiter = None
@@ -285,6 +283,10 @@ class TranscriptionServer:
         audio_preprocessor=None,
     ):
         client: Optional[ServeClientBase] = None
+
+        vad_detector = None
+        if self.backend.is_tensorrt():
+            vad_detector = VoiceActivityDetector(frame_rate=self.RATE)
 
         # Check if client wants translation
         enable_translation = options.get("enable_translation", False)
@@ -404,7 +406,7 @@ class TranscriptionServer:
                     model=options["model"],
                     initial_prompt=options.get("initial_prompt"),
                     vad_parameters=options.get("vad_parameters"),
-                    use_vad=self.use_vad,
+                    use_vad=options.get("use_vad"),
                     single_model=self.single_model,
                     send_last_n_segments=options.get("send_last_n_segments", 10),
                     no_speech_thresh=options.get("no_speech_thresh", 0.45),
@@ -448,6 +450,12 @@ class TranscriptionServer:
             client.transcript_finalizer = self.transcript_finalizer
 
         client.audio_preprocessor = audio_preprocessor or self.audio_preprocessor
+
+        # The TensorRT path runs VAD on the server, so its state must stay per client
+        if vad_detector is not None:
+            client.use_vad = options.get("use_vad")
+            client.vad_detector = vad_detector
+            client.no_voice_activity_chunks = 0
 
         if translation_client:
             client.translation_client = translation_client
@@ -595,7 +603,6 @@ class TranscriptionServer:
             options = websocket.recv()
             options = json.loads(options)
 
-            self.use_vad = options.get('use_vad')
             if self.client_manager.is_server_full(websocket, options):
                 wl_metrics.track_connection_rejected(reason="full")
                 websocket.close()
@@ -610,8 +617,6 @@ class TranscriptionServer:
                 raise ValueError(f"Unsupported audio_format: {audio_format}")
             self.audio_formats[websocket] = audio_format
 
-            if self.backend.is_tensorrt():
-                self.vad_detector = VoiceActivityDetector(frame_rate=self.RATE)
             self.initialize_client(websocket, options, faster_whisper_custom_model_path,
                                    whisper_tensorrt_path, trt_multilingual, trt_py_session=trt_py_session)
             wl_metrics.track_connection_opened()
@@ -647,9 +652,9 @@ class TranscriptionServer:
         if self.backend.is_tensorrt():
             voice_active = self.voice_activity(websocket, frame_np)
             if voice_active:
-                self.no_voice_activity_chunks = 0
+                client.no_voice_activity_chunks = 0
                 client.set_eos(False)
-            if self.use_vad and not voice_active:
+            if client.use_vad and not voice_active:
                 return True
 
         client.add_frames(frame_np)
@@ -1348,10 +1353,10 @@ class TranscriptionServer:
                 after detecting no voice activity for more than three consecutive frames, it also triggers the
                 end-of-speech (EOS) flag for the client.
         """
-        if not self.vad_detector(frame_np):
-            self.no_voice_activity_chunks += 1
-            if self.no_voice_activity_chunks > 3:
-                client = self.client_manager.get_client(websocket)
+        client = self.client_manager.get_client(websocket)
+        if not client.vad_detector(frame_np):
+            client.no_voice_activity_chunks += 1
+            if client.no_voice_activity_chunks > 3:
                 if not client.eos:
                     client.set_eos(True)
                 time.sleep(0.1)    # Sleep 100m; wait some voice activity.

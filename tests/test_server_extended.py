@@ -208,7 +208,6 @@ class TestTranscriptionServerInit(unittest.TestCase):
     def test_defaults(self):
         server = TranscriptionServer()
         self.assertIsNone(server.client_manager)
-        self.assertTrue(server.use_vad)
         self.assertFalse(server.single_model)
         self.assertIsNone(server.batch_config)
 
@@ -409,6 +408,58 @@ class TestTranscriptionServerHandleNewConnection(unittest.TestCase):
         track_rejected.assert_called_once_with(reason="rate_limited")
         sent = json.loads(mock_ws.send.call_args.args[0])
         self.assertEqual(sent["status"], "WAIT")
+
+
+class TestTensorRTVadPerClient(unittest.TestCase):
+    """The VAD settings and state of one TensorRT client must not reach another."""
+
+    def setUp(self):
+        self.server = TranscriptionServer()
+        self.server.backend = BackendType.TENSORRT
+        self.server.client_manager = ClientManager(max_clients=2, max_connection_time=600)
+        trt_backend = MagicMock()
+        trt_backend.ServeClientTensorRT.side_effect = lambda *args, **kwargs: MagicMock(eos=False)
+        for patcher in (
+            patch.dict("sys.modules", {"whisper_live.backend.trt_backend": trt_backend}),
+            patch(
+                "whisper_live.server.VoiceActivityDetector",
+                side_effect=lambda **kwargs: MagicMock(return_value=False),
+            ),
+            patch("whisper_live.server.time.sleep"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _connect(self, use_vad):
+        ws = MagicMock()
+        ws.recv.return_value = json.dumps(
+            {"uid": "test", "language": "en", "task": "transcribe", "model": "tiny.en", "use_vad": use_vad}
+        )
+        self.server.handle_new_connection(ws, None, "model", False)
+        ws.recv.return_value = b"\x00" * 16
+        return ws, self.server.client_manager.get_client(ws)
+
+    def test_each_client_keeps_its_own_use_vad(self):
+        ws_off, client_off = self._connect(use_vad=False)
+        ws_on, client_on = self._connect(use_vad=True)
+        self._connect(use_vad=True)  # turned away, the server is full
+
+        self.server.process_audio_frames(ws_off)
+        self.server.process_audio_frames(ws_on)
+
+        client_off.add_frames.assert_called_once()
+        client_on.add_frames.assert_not_called()
+
+    def test_silence_is_counted_per_client(self):
+        ws_a, client_a = self._connect(use_vad=True)
+        ws_b, client_b = self._connect(use_vad=True)
+
+        for _ in range(3):
+            self.server.process_audio_frames(ws_a)
+        self.server.process_audio_frames(ws_b)
+
+        client_a.set_eos.assert_not_called()
+        client_b.set_eos.assert_not_called()
 
 
 class TestTranscriptionServerCleanup(unittest.TestCase):
@@ -1382,12 +1433,11 @@ class TestAudioPreprocessor(unittest.TestCase):
         import numpy as np
 
         self.server.backend = BackendType.TENSORRT
-        self.server.use_vad = True
         denoised = np.array([0.9, 0.9, 0.9], dtype=np.float32)
         ws, client = self._add_client(lambda frame, rate: denoised)
-        self.server.vad_detector = MagicMock(return_value=True)
+        client.vad_detector = MagicMock(return_value=True)
         self.server.process_audio_frames(ws)
-        np.testing.assert_array_equal(self.server.vad_detector.call_args[0][0], denoised)
+        np.testing.assert_array_equal(client.vad_detector.call_args[0][0], denoised)
 
     @patch("whisper_live.server.serve")
     def test_run_stores_preprocessor(self, mock_serve):
