@@ -430,6 +430,15 @@ class TestNetworkStreamAudio(unittest.TestCase):
             saved_samples = TranscriptionTeeClient.bytes_to_float_array(saved.readframes(saved.getnframes()))
         np.testing.assert_array_equal(saved_samples, samples)
 
+    def test_end_of_audio_is_sent_once(self):
+        path = self._write_stream("aac", 48000, "stereo")
+        for process_stream in (self.tee.process_rtsp_stream, self.tee.process_hls_stream):
+            self.packets.clear()
+            with patch("whisper_live.client.av.open", return_value=av.open(path)):
+                process_stream("stream url")
+            self.assertEqual(self.packets.count(Client.END_OF_AUDIO.encode("utf-8")), 1)
+            self.assertEqual(self.packets[-1], Client.END_OF_AUDIO.encode("utf-8"))
+
 
 class TestClientReconnect(unittest.TestCase):
     """Tests for reconnection logic."""

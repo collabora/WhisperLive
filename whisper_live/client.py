@@ -657,7 +657,6 @@ class TranscriptionTeeClient:
         finally:
             for client in self.clients:
                 client.wait_before_disconnect()
-            self.multicast_packet(Client.END_OF_AUDIO.encode('utf-8'), True)
             self.close_all_clients()
             self.write_all_clients_srt()
         print("[INFO]: RTSP stream processing finished.")
@@ -679,7 +678,6 @@ class TranscriptionTeeClient:
         finally:
             for client in self.clients:
                 client.wait_before_disconnect()
-            self.multicast_packet(Client.END_OF_AUDIO.encode('utf-8'), True)
             self.close_all_clients()
             self.write_all_clients_srt()
         print("[INFO]: HLS stream processing finished.")
