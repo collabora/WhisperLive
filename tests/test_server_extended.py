@@ -4,10 +4,15 @@ import threading
 import collections
 import queue
 import unittest
+from contextlib import contextmanager
 from http import HTTPStatus
 from unittest import mock
 from unittest.mock import MagicMock, patch
+import numpy as np
+from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request
+from websockets.sync.client import connect
+from websockets.sync.server import serve
 
 from whisper_live.backend.translation_backend import ServeClientTranslation
 from whisper_live.server import (
@@ -151,6 +156,58 @@ class TestClientManagerTimeout(unittest.TestCase):
         self.cm.start_times[ws] = time.time() - 20
         self.assertTrue(self.cm.is_client_timeout(ws))
         client.disconnect.assert_called_once()
+
+    def test_remaining_time(self):
+        ws = MagicMock()
+        self.assertIsNone(self.cm.get_remaining_time(ws))
+        self.cm.add_client(ws, MagicMock())
+        self.cm.start_times[ws] = time.time() - 4
+        self.assertAlmostEqual(self.cm.get_remaining_time(ws), 6, delta=1)
+        self.cm.start_times[ws] = time.time() - 20
+        self.assertEqual(self.cm.get_remaining_time(ws), 0)
+
+
+class TestSilentClientTimeout(unittest.TestCase):
+    MAX_CONNECTION_TIME_S = 0.5
+
+    def setUp(self):
+        self.server = TranscriptionServer()
+        self.server.client_manager = ClientManager(max_clients=1, max_connection_time=self.MAX_CONNECTION_TIME_S)
+        self.client = MagicMock()
+
+        def initialize_client(websocket, *args, **kwargs):
+            self.server.client_manager.add_client(websocket, self.client)
+            websocket.send("ready")
+
+        self.server.initialize_client = initialize_client
+        self.ws_server = serve(self.server.recv_audio, "127.0.0.1", 0)
+        self.addCleanup(self.ws_server.shutdown)
+        threading.Thread(target=self.ws_server.serve_forever, daemon=True).start()
+
+    @contextmanager
+    def _connect(self):
+        port = self.ws_server.socket.getsockname()[1]
+        with connect(f"ws://127.0.0.1:{port}") as ws:
+            ws.send(json.dumps({"uid": "test"}))
+            self.assertEqual(ws.recv(timeout=5), "ready")
+            yield ws
+
+    def test_client_that_sends_nothing_frees_its_slot(self):
+        with self._connect() as ws, self.assertRaises(ConnectionClosed):
+            ws.recv(timeout=5)
+        self.client.disconnect.assert_called_once()
+        self.assertEqual(self.server.client_manager.clients, {})
+        with self._connect():
+            pass
+
+    def test_client_that_stops_sending_is_disconnected(self):
+        with self._connect() as ws:
+            ws.send(np.zeros(1600, dtype=np.float32).tobytes())
+            with self.assertRaises(ConnectionClosed):
+                ws.recv(timeout=5)
+        self.client.add_frames.assert_called_once()
+        self.client.finish_stream.assert_called_once()
+        self.client.cleanup.assert_called_once()
 
 
 class TestClientManagerGetWaitTime(unittest.TestCase):

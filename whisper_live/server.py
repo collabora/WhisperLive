@@ -184,6 +184,22 @@ class ClientManager:
                 return True
             return False
 
+    def get_remaining_time(self, websocket):
+        """
+        Calculates how long a client may stay connected.
+
+        Args:
+            websocket: The websocket associated with the client.
+
+        Returns:
+            The remaining connection time in seconds, never below 0, or None if the client is not tracked.
+        """
+        with self.lock:
+            start_time = self.start_times.get(websocket)
+        if start_time is None:
+            return None
+        return max(0, self.max_connection_time - (time.time() - start_time))
+
     def is_client_timeout(self, websocket):
         """
         Checks if a client has exceeded the maximum allowed connection time and disconnects them if so, issuing a warning.
@@ -512,17 +528,22 @@ class TranscriptionServer:
                 if reference_path and os.path.exists(reference_path):
                     os.unlink(reference_path)
 
-    def get_audio_from_websocket(self, websocket):
+    def get_audio_from_websocket(self, websocket, timeout=None):
         """
         Receives audio buffer from websocket and creates a numpy array out of it.
 
         Args:
             websocket: The websocket to receive audio from.
+            timeout (float, optional): Seconds to wait for a frame. Defaults to None, which waits forever.
 
         Returns:
-            A numpy array containing the audio.
+            A numpy array containing the audio, False when the client ended the stream, or None when
+            there is no audio to process.
         """
-        frame_data = websocket.recv()
+        try:
+            frame_data = websocket.recv(timeout=timeout)
+        except TimeoutError:
+            return None
         if isinstance(frame_data, str):
             # Audio always arrives as binary frames; text frames carry control messages.
             self.handle_control_message(websocket, frame_data)
@@ -627,9 +648,12 @@ class TranscriptionServer:
             return False
 
     def process_audio_frames(self, websocket):
-        frame_np = self.get_audio_from_websocket(websocket)
+        # a client that stops sending must not outstay max_connection_time
+        frame_np = self.get_audio_from_websocket(
+            websocket, timeout=self.client_manager.get_remaining_time(websocket)
+        )
         if frame_np is None:
-            # Control frame (e.g. a transcript reset request), no audio to process.
+            # Control frame (e.g. a transcript reset request) or no frame in time, no audio to process.
             return True
         client = self.client_manager.get_client(websocket)
         if frame_np is False:
