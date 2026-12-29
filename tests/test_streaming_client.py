@@ -260,6 +260,28 @@ class TestErrorHandling(StreamingClientTestCase):
         self.assertEqual(errors, [])
         self.assertFalse(self._inner.server_error)
 
+    def test_normal_close_exception_not_reported_as_error(self):
+        self._server_ready()
+        errors = []
+        self._inner._on_error_hook = errors.append
+        error = websocket.WebSocketConnectionClosedException("done")
+        error.status_code = 1000
+        self._inner.on_error(self.mock_ws_app, error)
+        self.assertEqual(errors, [])
+        self.assertFalse(self._inner.server_error)
+
+    def test_abnormal_close_exceptions_still_reported(self):
+        self._server_ready()
+        errors = []
+        self._inner._on_error_hook = errors.append
+        failure = websocket.WebSocketConnectionClosedException("server error")
+        failure.status_code = 1011
+        dropped = websocket.WebSocketConnectionClosedException("connection lost")
+        self._inner.on_error(self.mock_ws_app, failure)
+        self._inner.on_error(self.mock_ws_app, dropped)
+        self.assertEqual(errors, [failure, dropped])
+        self.assertTrue(self._inner.server_error)
+
     def test_real_error_still_reported(self):
         self._server_ready()
         errors = []
