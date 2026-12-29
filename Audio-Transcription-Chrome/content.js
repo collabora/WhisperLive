@@ -1,3 +1,6 @@
+// The background script injects content.js on each new capture in this tab.
+if (typeof window.whisperLiveCleanup === 'function') window.whisperLiveCleanup();
+var captionPopout = null;
 var elem_container = null;
 var elem_text = null;
 
@@ -88,6 +91,74 @@ function showPopup(customText) {
 }
 
 
+// Keep the source overlay in place: get_lines measures text in the original tab.
+function addCaptionPopout(container) {
+    if (!window.documentPictureInPicture?.requestWindow || window !== window.top) {
+        return;
+    }
+
+    let popup = null;
+    let captions = null;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Pop out captions';
+    button.style.cssText = 'position:absolute;bottom:100%;right:0;margin-bottom:4px;padding:5px 10px;border:none;border-radius:6px;background:#222;color:white;font:14px Arial,sans-serif;cursor:pointer;';
+    button.addEventListener('mousedown', event => event.stopPropagation());
+    container.appendChild(button);
+
+    function update() {
+        if (!popup || popup.closed) return;
+        captions.textContent = text_segments.slice(-captionLineCount).join(' ').trim();
+        captions.scrollTop = captions.scrollHeight;
+    }
+
+    function reset() {
+        captions = null;
+        popup = null;
+        button.textContent = 'Pop out captions';
+    }
+
+    function close() {
+        if (popup && !popup.closed) popup.close();
+        reset();
+    }
+
+    button.addEventListener('click', async () => {
+        if (popup && !popup.closed) {
+            close();
+            return;
+        }
+        button.disabled = true;
+        try {
+            const opened = await window.documentPictureInPicture.requestWindow({
+                width: 560,
+                height: Math.max(120, captionLineCount * 36 + 32),
+            });
+            // A stop or restart can race the browser's window creation.
+            if (!container.isConnected) {
+                opened.close();
+                return;
+            }
+            popup = opened;
+            opened.addEventListener('pagehide', () => {
+                if (popup === opened) reset();
+            }, { once: true });
+            opened.document.body.style.cssText = 'background:#161616;color:white;margin:0;';
+            captions = opened.document.createElement('div');
+            captions.style.cssText = 'box-sizing:border-box;height:100vh;overflow:auto;padding:12px;font:600 22px/1.4 Arial,sans-serif;text-align:center;overflow-wrap:anywhere;';
+            opened.document.body.appendChild(captions);
+            button.textContent = 'Close floating captions';
+            update();
+        } catch {
+            // The browser can deny the request. Keep inline captions and allow retry.
+            close();
+        } finally {
+            button.disabled = false;
+        }
+    });
+    return { update, close };
+}
+
 function init_element(lines = 3) {
     captionLineCount = Math.min(Math.max(parseInt(lines, 10) || 3, 1), 8);
     if (document.getElementById('transcription')) {
@@ -105,11 +176,15 @@ function init_element(lines = 3) {
         elem_container.appendChild(elem_text);
 
         if (i == captionLineCount) {
-            elem_text.style.top = "-1000px"
+            // Only measure line boxes. Vertical padding made a 30px line
+            // measure 34px, dropping the first character in both views.
+            elem_text.style.padding = '0 14px';
+            elem_text.style.top = "-1000px";
         }
     }
 
     document.body.appendChild(elem_container);
+    captionPopout = addCaptionPopout(elem_container);
 
     let x = 0;
     let y = 0;
@@ -197,14 +272,22 @@ function get_lines(elem, line_height) {
 }
 
 function remove_element() {
-    var elem = document.getElementById('transcription')
-    for (var i = 0; i <= captionLineCount; i++) {
-        document.getElementById("t" + i).remove();
-    }
-    elem.remove()
+    captionPopout?.close();
+    captionPopout = null;
+    elem_container?.remove();
+    elem_container = null;
+    text_segments = [];
 }
 
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+function installCaptionListener(listener) {
+    chrome.runtime.onMessage.addListener(listener);
+    window.whisperLiveCleanup = () => {
+        chrome.runtime.onMessage.removeListener(listener);
+        remove_element();
+    };
+}
+
+installCaptionListener((request, sender, sendResponse) => {
     const { type, data } = request;
     const saveCaptions = data.saveCaptions;
     const captionLines = data.captionLines || captionLineCount;
@@ -299,6 +382,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 }
             }
 
+            captionPopout?.update();
             for (var i = 1; i < captionLineCount; i++)
             {
                 var parent_elem = document.getElementById('t' + (i - 1));
