@@ -38,6 +38,19 @@ When using the Audio Transcription extension, you have the following options:
   - **Stop Capture** - Stops capturing the audio.
 
 
+### Follow captions across tabs
+
+On supported desktop Chrome pages, click **Pop out captions** above the first
+transcript to open a resizable, always-on-top window. Switch tabs while keeping
+the source tab open. The window mirrors the latest caption lines as plain text.
+Close it or click **Close floating captions** to keep only the inline captions.
+**Stop Capture** also closes the window and keeps your SRT download setting.
+
+This uses Document Picture-in-Picture on secure pages. The control is hidden
+when the API is unavailable. If the browser blocks the request, captions stay
+in the tab. The window shows text only and does not overlay a video player's
+own picture-in-picture window.
+
 ## Limitations
 This extension requires an internet connection to stream audio and receive transcriptions. The accuracy of the transcriptions may vary depending on the audio quality and the performance of the server-side transcription service. The extension may consume additional system resources while running, especially when streaming audio.
 
