@@ -905,14 +905,6 @@ class TranscriptionServer:
             FastAPI: The configured app.
         """
         app = FastAPI(title="WhisperLive OpenAI-Compatible API")
-        origins = [o.strip() for o in cors_origins.split(',')] if cors_origins else []
-        app.add_middleware(
-            CORSMiddleware,
-            allow_origins=origins,
-            allow_credentials=True,
-            allow_methods=["*"],  # Allows all methods (GET, POST, etc.)
-            allow_headers=["*"],  # Allows all headers
-        )
 
         # Optional API key authentication
         if api_key:
@@ -942,6 +934,17 @@ class TranscriptionServer:
                         return JSONResponse({"error": "Rate limit exceeded"}, status_code=429)
                     bucket.append(now)
                 return await call_next(request)
+
+        # The middleware added last runs first. Browsers send no API key with a preflight request,
+        # and can only read a 401 or 429 that has the CORS headers.
+        origins = [o.strip() for o in cors_origins.split(',')] if cors_origins else []
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["*"],  # Allows all methods (GET, POST, etc.)
+            allow_headers=["*"],  # Allows all headers
+        )
 
         health_model = faster_whisper_custom_model_path or whisper_tensorrt_path or self.default_model
 

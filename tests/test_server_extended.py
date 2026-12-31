@@ -782,6 +782,50 @@ class TestRateLimiting(unittest.TestCase):
         self.assertIn("Rate limit", resp.json()["error"])
 
 
+class TestRestCors(unittest.TestCase):
+    """A browser on an allowed origin can use the REST API with an API key and a rate limit."""
+
+    ORIGIN = "http://localhost:3000"
+    PATH = "/v1/audio/transcriptions"
+
+    def _make_client(self, **kwargs):
+        from fastapi.testclient import TestClient
+
+        server = TranscriptionServer()
+        server.client_manager = ClientManager()
+        app = server.build_rest_app("faster_whisper", cors_origins=self.ORIGIN, **kwargs)
+        return TestClient(app, headers={"Origin": self.ORIGIN})
+
+    def _preflight(self, client):
+        return client.options(
+            self.PATH,
+            headers={
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+
+    def test_preflight_needs_no_api_key(self):
+        resp = self._preflight(self._make_client(api_key="test-secret"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers["access-control-allow-origin"], self.ORIGIN)
+        self.assertEqual(resp.headers["access-control-allow-headers"], "authorization")
+
+    def test_preflight_does_not_count_against_the_rate_limit(self):
+        client = self._make_client(rate_limit_rpm=1)
+        for _ in range(3):
+            self.assertEqual(self._preflight(client).status_code, 200)
+        self.assertEqual(client.get("/health").status_code, 200)
+
+    def test_refused_requests_have_the_cors_headers(self):
+        client = self._make_client(api_key="test-secret", rate_limit_rpm=1)
+        for status in (401, 429):
+            with self.subTest(status=status):
+                resp = client.post(self.PATH)
+                self.assertEqual(resp.status_code, status)
+                self.assertEqual(resp.headers["access-control-allow-origin"], self.ORIGIN)
+
+
 class TestWebSocketAuth(unittest.TestCase):
     """Tests for the WebSocket process_request auth callback."""
 
