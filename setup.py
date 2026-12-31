@@ -44,6 +44,12 @@ setup(
             "whisper-finetuning"
         )
     ),
+    entry_points={
+        "console_scripts": [
+            "whisper-live-server=whisper_live.cli_server:main",
+            "whisper-live-client=whisper_live.cli_client:main",
+        ],
+    },
     install_requires=[
         "PyAudio",
         # PyAV 19 dropped the metadata_errors argument that faster-whisper's decode_audio passes
