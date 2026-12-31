@@ -3,6 +3,7 @@ import queue
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -107,8 +108,84 @@ class TestAddFrames(unittest.TestCase):
         self.client.frames_np = np.zeros(45 * 16000 + 1, dtype=np.float32)
         self.client.timestamp_offset = 5.0  # behind frames_offset after trim
         self.client.add_frames(np.array([1.0], dtype=np.float32))
-        # timestamp_offset should be bumped to at least frames_offset
-        self.assertGreaterEqual(self.client.timestamp_offset, self.client.frames_offset)
+        chunk, _ = self.client.get_audio_chunk_for_processing()
+        # the next chunk should start at the oldest audio that is left
+        self.assertEqual(self.client.timestamp_offset, self.client.frames_offset)
+        np.testing.assert_array_equal(chunk, self.client.frames_np)
+
+
+class TestTrimDuringTranscription(unittest.TestCase):
+    """The receive thread can trim the buffer while the chunk it holds is being transcribed."""
+
+    def setUp(self):
+        self.client = ConcreteServeClient(client_uid="test", websocket=MagicMock())
+        # ramp audio in seconds, so that a slice shows which stream times it covers
+        self.stream = np.arange(60 * 16000, dtype=np.float32) / 16000
+
+    def _add_audio(self, start, end):
+        for second in range(start, end):
+            self.client.add_frames(self.stream[second * 16000:(second + 1) * 16000])
+
+    def _take_chunk_and_trim(self):
+        """Take the first 40 seconds for a transcription, during which 7 more seconds arrive."""
+        self._add_audio(0, 40)
+        _, duration = self.client.get_audio_chunk_for_processing()
+        self.assertEqual(duration, 40.0)
+        self._add_audio(40, 47)
+        self.assertEqual(self.client.frames_offset, 30.0)
+        return duration
+
+    def _assert_next_chunk_starts_at(self, seconds):
+        chunk, _ = self.client.get_audio_chunk_for_processing()
+        self.assertEqual(chunk[0], seconds)
+        self.assertEqual(chunk[-1], self.stream[47 * 16000 - 1])
+
+    def test_segments_keep_their_times_and_no_audio_is_skipped(self):
+        self.client.word_timestamps = True
+        duration = self._take_chunk_and_trim()
+        word = SimpleNamespace(word=" two", start=33.0, end=34.0, probability=0.9)
+        last = self.client.update_segments([
+            SimpleNamespace(start=0.0, end=32.0, text=" one"),
+            SimpleNamespace(start=32.0, end=36.0, text=" two", words=[word]),
+            SimpleNamespace(start=36.0, end=40.0, text=" three"),
+        ], duration)
+        self.assertEqual([(s["start"], s["end"]) for s in self.client.transcript],
+                         [("0.000", "32.000"), ("32.000", "36.000")])
+        self.assertEqual(self.client.transcript[1]["words"][0]["start"], "33.000")
+        self.assertEqual((last["start"], last["end"]), ("36.000", "40.000"))
+        self._assert_next_chunk_starts_at(36.0)
+
+    def test_skipped_chunk_does_not_skip_newer_audio(self):
+        duration = self._take_chunk_and_trim()
+        self.client.skip_audio(duration)
+        self._assert_next_chunk_starts_at(40.0)
+
+    def test_clipping_starts_from_the_oldest_audio_that_is_left(self):
+        self._take_chunk_and_trim()
+        self.client.clip_audio_if_no_valid_segment()
+        self._assert_next_chunk_starts_at(30.0)
+
+    def test_speakers_are_identified_on_their_own_audio(self):
+        duration = self._take_chunk_and_trim()
+        self.client.diarization = MagicMock()
+        self.client.diarization.identify_speaker.return_value = "SPEAKER_00"
+        self.client.update_segments([
+            SimpleNamespace(start=0.0, end=32.0, text=" the last two seconds are left"),
+            SimpleNamespace(start=32.0, end=36.0, text=" all left"),
+            SimpleNamespace(start=36.0, end=40.0, text=" still open"),
+        ], duration)
+        slices = [call.args[0] for call in self.client.diarization.identify_speaker.call_args_list]
+        self.assertEqual([(s[0], len(s) / 16000) for s in slices], [(30.0, 2.0), (32.0, 4.0)])
+
+    def test_dropped_audio_gets_no_speaker(self):
+        duration = self._take_chunk_and_trim()
+        self.client.diarization = MagicMock()
+        self.client.update_segments([
+            SimpleNamespace(start=0.0, end=20.0, text=" dropped"),
+            SimpleNamespace(start=20.0, end=40.0, text=" still open"),
+        ], duration)
+        self.client.diarization.identify_speaker.assert_not_called()
+        self.assertNotIn("speaker", self.client.transcript[0])
 
 class TestAddFramesThreadSafety(unittest.TestCase):
     def test_concurrent_add_frames(self):
