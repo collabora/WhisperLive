@@ -23,7 +23,7 @@ input from microphone and pre-recorded audio files.
   - [Speaker Diarization](#speaker-diarization)
   - [Batch Inference](#batch-inference)
   - [Raw PCM Input](#raw-pcm-input)
-- [Streaming Client (Manual Audio Chunking)](#streaming-client-manual-audio-chunking)
+- [Streaming Client (Manual Audio Chunking)](#streaming-client-manual-audio-streaming-from-any-source)
 - [Browser Extensions](#browser-extensions)
 - [Aavaaz](#aavaaz)
 - [Whisper Live Server in Docker](#whisper-live-server-in-docker)
