@@ -58,10 +58,27 @@ source whisper_env/bin/activate
     ```bash
     python -m pip install .
     ```
-  - **From PyPI (package imports only):** standalone example scripts are not included in the wheel:
+  - **From PyPI:**
     ```bash
     python -m pip install whisper-live
     ```
+
+Both installations provide two commands. Start the server in one terminal:
+
+```bash
+whisper-live-server --port 9090 --backend faster_whisper
+```
+
+In a second terminal, activate the same environment and transcribe a local file:
+
+```bash
+whisper-live-client --server localhost --port 9090 --files sample.wav
+```
+
+You can run these commands outside the checkout. They accept the same options as
+`python3 run_server.py` and `python3 run_client.py` in the examples below. Use
+`--help` on either command to list its options. The standalone `client_openai.py`
+example still requires the checkout.
 
 ### OpenAI REST interface
 
