@@ -210,6 +210,29 @@ client(rtsp_url="rtsp://admin:admin@192.168.0.1/rtsp")
 client(hls_url="http://as-hls-ww-live.akamaized.net/pool_904/live/ww/bbc_1xtra/bbc_1xtra.isml/bbc_1xtra-audio%3d96000.norewind.m3u8")
 ```
 
+#### Transcribe system audio on Linux
+
+Use the monitor of a playback device to transcribe audio from a desktop application.
+Start a WhisperLive server and install `pulseaudio-utils` on the client. This requires
+a PulseAudio server (or PipeWire with PulseAudio compatibility) and a version of
+`pactl` that supports JSON output.
+
+```bash
+python -m whisper_live.system_audio --list-sinks
+python -m whisper_live.system_audio --sink NAME_FROM_THE_LIST --lang en
+```
+
+Listing outputs does not start a recording or contact WhisperLive. Choose the output
+playing the application. Its monitor includes **all audio routed to that output**.
+Only stream audio you have permission to share. Check the audio server's routing
+if you switch or unplug devices. An unknown output stops the command without
+falling back to the default input.
+
+The client connects to `localhost:9090` by default. Use `--server`, `--port`,
+`--use-wss` and `--model` to change the connection or model. Once the server is
+ready, `parec` streams 16 kHz mono audio and the client prints committed segments.
+Press Ctrl+C to stop capture and wait for the final transcript.
+
 ## Advanced Features
 
 #### Word-Level Timestamps
