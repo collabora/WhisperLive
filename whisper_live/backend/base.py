@@ -340,18 +340,25 @@ class ServeClientBase(object):
                 self.frames_ready.set()
                 return
             if self.frames_np is not None and self.frames_np.shape[0] > self.MAX_BUFFER_DURATION_S*self.RATE:
+                # timestamp_offset can now be behind frames_offset. It stays there, as it is the
+                # start of the chunk that may be in transcription: see _get_unprocessed_frames
                 self.frames_offset += float(self.BUFFER_TRIM_DURATION_S)
                 self.frames_np = self.frames_np[int(self.BUFFER_TRIM_DURATION_S*self.RATE):]
-                # check timestamp offset(should be >= self.frame_offset)
-                # this basically means that there is no speech as timestamp offset hasn't updated
-                # and is less than frame_offset
-                if self.timestamp_offset < self.frames_offset:
-                    self.timestamp_offset = self.frames_offset
             if self.frames_np is None:
                 self.frames_np = frame_np.copy()
             else:
                 self.frames_np = np.concatenate((self.frames_np, frame_np), axis=0)
         self.frames_ready.set()
+
+    def _get_unprocessed_frames(self):
+        """
+        Return the buffered audio that starts at the timestamp offset. Call it with the lock held.
+
+        Only the transcription thread calls it, between two transcriptions, so this is where the
+        timestamp offset moves past audio that add_frames dropped before it was transcribed.
+        """
+        self.timestamp_offset = max(self.timestamp_offset, self.frames_offset)
+        return self.frames_np[int((self.timestamp_offset - self.frames_offset) * self.RATE):]
 
     def clip_audio_if_no_valid_segment(self):
         """
@@ -360,7 +367,7 @@ class ServeClientBase(object):
         no valid segment for the last 30 seconds from whisper
         """
         with self.lock:
-            if self.frames_np[int((self.timestamp_offset - self.frames_offset)*self.RATE):].shape[0] > self.CLIP_THRESHOLD_DURATION_S * self.RATE:
+            if self._get_unprocessed_frames().shape[0] > self.CLIP_THRESHOLD_DURATION_S * self.RATE:
                 duration = self.frames_np.shape[0] / self.RATE
                 self.timestamp_offset = self.frames_offset + duration - self.CLIP_TAIL_DURATION_S
 
@@ -379,8 +386,7 @@ class ServeClientBase(object):
                 - duration (float): The duration of the audio chunk in seconds.
         """
         with self.lock:
-            samples_take = max(0, (self.timestamp_offset - self.frames_offset) * self.RATE)
-            input_bytes = self.frames_np[int(samples_take):].copy()
+            input_bytes = self._get_unprocessed_frames().copy()
         duration = input_bytes.shape[0] / self.RATE
         return input_bytes, duration
 
@@ -601,8 +607,9 @@ class ServeClientBase(object):
             seg_end = self.get_segment_end(segment)
             start_sample = int(seg_start * self.RATE)
             end_sample = int(seg_end * self.RATE)
-            samples_offset = max(0, int((self.timestamp_offset - self.frames_offset) * self.RATE))
-            audio_slice = self.frames_np[samples_offset + start_sample:samples_offset + end_sample]
+            # negative for audio that add_frames dropped during the transcription
+            samples_offset = int((self.timestamp_offset - self.frames_offset) * self.RATE)
+            audio_slice = self.frames_np[max(0, samples_offset + start_sample):max(0, samples_offset + end_sample)]
             if len(audio_slice) < self.RATE * 0.3:
                 return None
             return self.diarization.identify_speaker(audio_slice, self.RATE)
