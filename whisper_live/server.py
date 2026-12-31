@@ -776,7 +776,8 @@ class TranscriptionServer:
         one event per segment, then ``[DONE]``.
         """
 
-        async def _sse_generator():
+        # A plain generator, which StreamingResponse runs in a thread, as the model blocks.
+        def _sse_generator():
             tmp_path = None
             try:
                 suffix = os.path.splitext(file.filename)[1] or ".wav"
@@ -837,7 +838,7 @@ class TranscriptionServer:
                 normalized.extend(item.strip() for item in value.split(",") if item.strip())
         return normalized
 
-    async def _create_rest_diarizer(self, known_speaker_names, known_speaker_references):
+    def _create_rest_diarizer(self, known_speaker_names, known_speaker_references):
         """Create a diarizer from OpenAI-compatible known speaker fields."""
         speaker_names = self._normalize_form_list(known_speaker_names)
         speaker_references = known_speaker_references or []
@@ -861,7 +862,7 @@ class TranscriptionServer:
             reference_path = None
             try:
                 with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                    tmp.write(await reference.read())
+                    tmp.write(reference.file.read())
                     reference_path = tmp.name
                 audio_np = load_audio(reference_path)
                 if not diarizer.enroll_speaker(speaker_name, audio_np):
@@ -956,8 +957,10 @@ class TranscriptionServer:
                 "max_clients": self.client_manager.max_clients,
             }
 
+        # Not async, so FastAPI runs it in a thread: the model blocks until the transcription is
+        # done, and other requests like /health must be answered in the meantime.
         @app.post("/v1/audio/transcriptions")
-        async def transcribe(
+        def transcribe(
             file: UploadFile,
             model: str = Form(default="whisper-1"),
             language: Optional[str] = Form(default=None),
@@ -1084,7 +1087,7 @@ class TranscriptionServer:
                     }
                     speaker_labels = {}
                     try:
-                        rest_diarizer = await self._create_rest_diarizer(known_speaker_names, known_speaker_references)
+                        rest_diarizer = self._create_rest_diarizer(known_speaker_names, known_speaker_references)
                     except ValueError as e:
                         wl_metrics.track_rest_request(endpoint="transcriptions", status=400)
                         return JSONResponse({"error": str(e)}, status_code=400)

@@ -782,6 +782,45 @@ class TestRateLimiting(unittest.TestCase):
         self.assertIn("Rate limit", resp.json()["error"])
 
 
+class TestRestDuringTranscription(unittest.TestCase):
+    """The REST API must keep answering while the model works on a file."""
+
+    @patch("whisper_live.server.WhisperModel")
+    def test_health_is_answered_during_a_transcription(self, mock_model_cls):
+        import io
+        from concurrent.futures import ThreadPoolExecutor
+        from fastapi.testclient import TestClient
+
+        server = TranscriptionServer()
+        server.client_manager = ClientManager()
+        app = server.build_rest_app("faster_whisper")
+        for stream in ("false", "true"):
+            with self.subTest(stream=stream):
+                started, finish = threading.Event(), threading.Event()
+
+                # faster-whisper transcribes while its segments are read
+                def segments():
+                    started.set()
+                    finish.wait(10)
+                    yield _make_segment(text=" It is done.")
+
+                mock_model_cls.return_value.transcribe.return_value = (segments(), _make_transcription_info())
+                with TestClient(app) as client, ThreadPoolExecutor() as pool:
+                    transcription = pool.submit(
+                        client.post,
+                        "/v1/audio/transcriptions",
+                        data={"stream": stream},
+                        files={"file": ("test.wav", io.BytesIO(b"\x00" * 100), "audio/wav")},
+                    )
+                    self.assertTrue(started.wait(5))
+                    try:
+                        health = pool.submit(client.get, "/health").result(timeout=3)
+                    finally:
+                        finish.set()
+                    self.assertEqual(health.status_code, 200)
+                    self.assertIn("It is done.", transcription.result(timeout=5).text)
+
+
 class TestWebSocketAuth(unittest.TestCase):
     """Tests for the WebSocket process_request auth callback."""
 
