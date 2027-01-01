@@ -4,16 +4,22 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 USER root
 
-RUN apt update && apt install -y portaudio19-dev python-is-python3 && apt-get clean && rm -rf /var/lib/apt/lists/*
+# python3-pip provides pip for the system python3 that runs the server.
+# The base image's bare `pip` belongs to a different interpreter, so
+# installing with it left run_server.py unable to import fastapi (#626).
+RUN apt update && apt install -y portaudio19-dev python-is-python3 python3-pip && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir -U "pip>=24"
+RUN python3 -m pip install --no-cache-dir -U "pip>=24"
 
 RUN mkdir /app
 WORKDIR /app
 
 COPY requirements/server.txt /app/
-RUN pip install --no-cache-dir -r server.txt && rm server.txt
+RUN python3 -m pip install --no-cache-dir -r server.txt && rm server.txt
 
 COPY whisper_live /app/whisper_live
 COPY run_server.py /app
-CMD ["python", "run_server.py", "--backend", "openvino"]
+# Fail the build instead of shipping an image whose server cannot start.
+RUN python3 -c "import fastapi, uvicorn"
+
+CMD ["python3", "run_server.py", "--backend", "openvino"]
