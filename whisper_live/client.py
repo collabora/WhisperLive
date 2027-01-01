@@ -1276,6 +1276,8 @@ class StreamingTranscriptionClient:
             deadline = time.time() + timeout
             while self._client.recording and time.time() < deadline:
                 time.sleep(0.05)
+        except websocket.WebSocketConnectionClosedException:
+            pass  # the server closed first, so there is nothing left to wait for
         finally:
             self._client.close_websocket()
 

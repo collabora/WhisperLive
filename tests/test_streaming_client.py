@@ -224,6 +224,15 @@ class TestConnectLifecycle(StreamingClientTestCase):
         mock_send.assert_called_once_with(Client.END_OF_AUDIO.encode("utf-8"))
         mock_close.assert_called_once()
 
+    def test_close_after_server_closed_does_not_raise(self):
+        self._server_ready()
+        self._inner.recording = False
+        self.mock_ws_app.send.side_effect = websocket.WebSocketConnectionClosedException(
+            "Connection is already closed.")
+        with patch.object(self._inner, 'close_websocket') as mock_close:
+            self.client.close()
+        mock_close.assert_called_once()
+
     def test_close_waits_for_server_then_times_out(self):
         self._server_ready()
         self.assertTrue(self._inner.recording)  # server still "processing"
